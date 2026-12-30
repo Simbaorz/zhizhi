@@ -3,10 +3,11 @@
 import asyncio
 import hashlib
 import hmac
+import logging
 import secrets
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -18,7 +19,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
@@ -36,6 +37,8 @@ from zhizhi_portal_api.settings import (
     PortalSettings,
     platform_infrastructure,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class Input(BaseModel):
@@ -75,6 +78,14 @@ class Chat(Input):
     request_id: str = Field(min_length=1, max_length=64)
     attachment_ids: list[str] = Field(default_factory=list, max_length=16)
     slash_target: SlashTarget | None = None
+    agent_key: str = Field(default="", max_length=64)
+
+
+class FeedbackSubmit(Input):
+    run_id: str = Field(min_length=1, max_length=64)
+    rating: str = Field(default="down", pattern="^(up|down)$")
+    error_types: list[str] = Field(default_factory=list, max_length=20)
+    correction_text: str = Field(default="", max_length=8192)
 
 
 class Ask(Input):
@@ -161,7 +172,13 @@ def create_app(
             await portal_engine.dispose()
             await platform_engine.dispose()
 
-    app = FastAPI(title="Zhizhi Test Portal", lifespan=lifespan)
+    app = FastAPI(
+        title="Zhizhi Test Portal",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.add_middleware(
         HttpRequestBodyLimitMiddleware,
         body_limit_resolver=lambda scope: (
@@ -209,11 +226,12 @@ def create_app(
             if mutate:
                 cookie = request.cookies.get(cookie_name(admin, csrf=True), "")
                 header = request.headers.get("x-csrf-token", "")
+                expected_csrf = record.csrf.encode("utf-8")
                 if (
                     not cookie
                     or not header
-                    or not hmac.compare_digest(cookie, record.csrf)
-                    or not hmac.compare_digest(header, record.csrf)
+                    or not hmac.compare_digest(cookie.encode("utf-8"), expected_csrf)
+                    or not hmac.compare_digest(header.encode("utf-8"), expected_csrf)
                 ):
                     raise HTTPException(403, "CSRF 校验失败")
             return principal
@@ -228,9 +246,17 @@ def create_app(
             password = await app.state.password_transport.decrypt_async(envelope)
         except ValueError as exc:
             raise HTTPException(400, "密码加密数据无效，请刷新页面重试") from exc
-        if len(password) > 256 or (new and len(password) < 12):
+        if new and (len(password) < 12 or len(password) > 256):
             raise HTTPException(400, "新密码应为 12 至 256 位")
+        if not new and len(password) > 256:
+            raise HTTPException(400, "密码长度超出限制")
         return str(password)
+
+    def _safe_path_segment(value: str, label: str = "参数") -> str:
+        cleaned = value.strip()
+        if not cleaned or cleaned in {".", ".."} or "/" in cleaned or "\\" in cleaned:
+            raise HTTPException(400, f"无效的{label}")
+        return quote(cleaned, safe="")
 
     async def login(payload: Login, request: Request, response: Response, *, admin: bool) -> Any:
         username = payload.username.strip().casefold()
@@ -247,14 +273,31 @@ def create_app(
                     if admin
                     else await db.scalar(select(Account).where(Account.username == username))
                 )
-                password = await decrypt(payload.encrypted_password)
-                hashed = (
-                    (principal["password_hash"] if admin else principal.password_hash)
-                    if principal
-                    else app.state.dummy_hash
+                principal_data = (
+                    {
+                        "id": principal["id"],
+                        "password_hash": principal["password_hash"],
+                        "token_version": principal["token_version"],
+                        "active": True,
+                    }
+                    if admin and principal is not None
+                    else (
+                        {
+                            "id": principal.id,
+                            "password_hash": principal.password_hash,
+                            "token_version": principal.token_version,
+                            "active": bool(principal.active),
+                        }
+                        if principal is not None
+                        else None
+                    )
                 )
-                valid = await run_cpu_task(verify_password, password, hashed)
-                if principal is None or not valid or (not admin and not principal.active):
+            password = await decrypt(payload.encrypted_password)
+            hashed = principal_data["password_hash"] if principal_data else app.state.dummy_hash
+            valid = await run_cpu_task(verify_password, password, hashed)
+            async with app.state.sessions() as db:
+                attempt = await db.get(LoginAttempt, attempt_key)
+                if principal_data is None or not valid or not principal_data["active"]:
                     if not attempt:
                         attempt = LoginAttempt(key=attempt_key, failures=0, started_at=time.time())
                         db.add(attempt)
@@ -266,17 +309,20 @@ def create_app(
                     raise HTTPException(401, "用户名或密码错误")
                 if attempt:
                     await db.delete(attempt)
+                now_ts = time.time()
+                await db.execute(delete(BrowserSession).where(BrowserSession.expires_at <= now_ts))
+                await db.execute(
+                    delete(LoginAttempt).where(LoginAttempt.started_at + 600 <= now_ts)
+                )
                 raw, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
-                pid = principal["id"] if admin else principal.id
-                version = principal["token_version"] if admin else principal.token_version
                 db.add(
                     BrowserSession(
                         token_hash=token_hash(raw),
-                        principal_id=pid,
+                        principal_id=principal_data["id"],
                         admin=admin,
-                        token_version=version,
+                        token_version=principal_data["token_version"],
                         csrf=csrf,
-                        expires_at=time.time() + configuration.session_hours * 3600,
+                        expires_at=now_ts + configuration.session_hours * 3600,
                     )
                 )
                 await db.commit()
@@ -324,6 +370,7 @@ def create_app(
             "active_organization_unit_id": scope["organization_unit_id"],
             "principal_id": account.id,
             "principal_type": "user",
+            "user_name": account.display_name or account.username,
         }
 
     async def forward(
@@ -336,34 +383,73 @@ def create_app(
         data: Any = None,
         stream: bool = False,
     ) -> Response:
+        headers: dict[str, str] = {}
+        service_token = settings.agent_service_token.get_secret_value().strip()
+        if service_token:
+            headers["x-zhizhi-service-token"] = service_token
         try:
             request = app.state.http.build_request(
-                method, path, params=query, json=body, files=files, data=data
+                method, path, params=query, json=body, files=files, data=data, headers=headers
             )
             result = await app.state.http.send(request, stream=stream)
         except httpx.RequestError as exc:
             raise HTTPException(502, "Agent 服务暂时不可用") from exc
         if not stream or result.status_code >= 400:
-            content = await result.aread()
-            await result.aclose()
+            try:
+                content = await result.aread()
+            except httpx.RequestError as exc:
+                raise HTTPException(502, "Agent 服务暂时不可用") from exc
+            finally:
+                await result.aclose()
+            response_headers: dict[str, str] = {}
+            for header_name in ("x-content-type-options", "cache-control", "content-disposition"):
+                header_value = result.headers.get(header_name)
+                if header_value:
+                    response_headers[header_name] = header_value
+            if "x-content-type-options" not in response_headers:
+                response_headers["x-content-type-options"] = "nosniff"
             return Response(
                 content,
                 status_code=result.status_code,
                 media_type=result.headers.get("content-type", "application/json"),
+                headers=response_headers,
             )
+
+        closed = False
+
+        async def close_upstream() -> None:
+            nonlocal closed
+            if not closed:
+                closed = True
+                await result.aclose()
 
         async def chunks() -> AsyncIterator[bytes]:
             try:
                 async for chunk in result.aiter_bytes():
                     yield chunk
             finally:
-                await result.aclose()
+                await close_upstream()
 
-        return StreamingResponse(
+        media_type = result.headers.get("content-type", "application/octet-stream")
+        stream_headers: dict[str, str] = {
+            "X-Accel-Buffering": "no",
+            "x-content-type-options": "nosniff",
+        }
+        if media_type.startswith("text/event-stream"):
+            stream_headers["Cache-Control"] = "no-cache"
+        elif cache_control := result.headers.get("cache-control"):
+            stream_headers["cache-control"] = cache_control
+        else:
+            stream_headers["Cache-Control"] = "private, no-store"
+        if disposition := result.headers.get("content-disposition"):
+            stream_headers["content-disposition"] = disposition
+        response = StreamingResponse(
             chunks(),
-            media_type=result.headers.get("content-type", "application/octet-stream"),
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            media_type=media_type,
+            headers=stream_headers,
         )
+        response._close_upstream = close_upstream  # type: ignore[attr-defined]
+        return response
 
     @app.get("/healthz")
     async def health() -> Any:
@@ -400,6 +486,19 @@ def create_app(
     async def admin_me(request: Request) -> Any:
         return public_admin(await current(request, admin=True))
 
+    def _clear_auth_cookies(response: Response, *, admin: bool) -> None:
+        for name, private in (
+            (cookie_name(admin), True),
+            (cookie_name(admin, csrf=True), False),
+        ):
+            response.delete_cookie(
+                name,
+                path="/",
+                httponly=private,
+                secure=configuration.cookie_secure,
+                samesite="lax",
+            )
+
     async def logout(request: Request, response: Response, *, admin: bool) -> Any:
         await current(request, admin=admin, mutate=True)
         async with app.state.sessions() as db:
@@ -407,8 +506,7 @@ def create_app(
             if row:
                 await db.delete(row)
                 await db.commit()
-        response.delete_cookie(cookie_name(admin), path="/")
-        response.delete_cookie(cookie_name(admin, csrf=True), path="/")
+        _clear_auth_cookies(response, admin=admin)
         return {"ok": True}
 
     @app.post("/api/auth/logout")
@@ -420,20 +518,52 @@ def create_app(
         return await logout(request, response, admin=True)
 
     @app.post("/api/auth/password")
-    async def change_password(payload: PasswordChange, request: Request) -> Any:
+    async def change_password(
+        payload: PasswordChange, request: Request, response: Response
+    ) -> Any:
         account = await current(request, mutate=True)
-        if not await run_cpu_task(
-            verify_password,
-            await decrypt(payload.encrypted_current_password),
-            account.password_hash,
-        ):
-            raise HTTPException(400, "当前密码不正确")
-        password = await decrypt(payload.encrypted_new_password, new=True)
-        async with app.state.sessions() as db:
-            row = await db.get(Account, account.id)
-            row.password_hash = await run_cpu_task(hash_password, password)
-            row.token_version += 1
-            await db.commit()
+        attempt_key = token_hash(f"pwd:{account.id}")
+        async with login_locks[int(attempt_key[:2], 16) % 64]:
+            async with app.state.sessions() as db:
+                attempt = await db.get(LoginAttempt, attempt_key)
+                if attempt and attempt.started_at + 600 > time.time() and attempt.failures >= 5:
+                    raise HTTPException(429, "密码校验失败次数过多，请稍后再试")
+                row = await db.get(Account, account.id)
+                if row is None or not row.active:
+                    raise HTTPException(401, "未登录")
+                current_hash = row.password_hash
+                current_token_version = row.token_version
+            current_plaintext = await decrypt(payload.encrypted_current_password)
+            if not await run_cpu_task(verify_password, current_plaintext, current_hash):
+                async with app.state.sessions() as db:
+                    attempt = await db.get(LoginAttempt, attempt_key)
+                    if not attempt:
+                        attempt = LoginAttempt(key=attempt_key, failures=0, started_at=time.time())
+                        db.add(attempt)
+                    elif attempt.started_at + 600 <= time.time():
+                        attempt.failures = 0
+                        attempt.started_at = time.time()
+                    attempt.failures += 1
+                    await db.commit()
+                raise HTTPException(400, "当前密码不正确")
+            new_password = await decrypt(payload.encrypted_new_password, new=True)
+            new_hash = await run_cpu_task(hash_password, new_password)
+            async with app.state.sessions() as db:
+                attempt = await db.get(LoginAttempt, attempt_key)
+                if attempt is not None:
+                    await db.delete(attempt)
+                row = await db.get(Account, account.id)
+                if (
+                    row is None
+                    or not row.active
+                    or row.password_hash != current_hash
+                    or row.token_version != current_token_version
+                ):
+                    raise HTTPException(409, "账号状态已变更，请重新登录后重试")
+                row.password_hash = new_hash
+                row.token_version += 1
+                await db.commit()
+        _clear_auth_cookies(response, admin=False)
         return {"ok": True}
 
     @app.get("/api/admin/organization/tenants")
@@ -466,48 +596,63 @@ def create_app(
             if payload.encrypted_password
             else None
         )
-        async with app.state.sessions() as db:
-            row = await db.get(Account, id) if id else None
-            if id and row is None:
-                raise HTTPException(404, "账号不存在")
-            if row is None:
-                if not payload.username or not password:
-                    raise HTTPException(400, "请输入用户名和初始密码")
-                row = Account(
-                    id=uuid4().hex,
-                    username=payload.username.casefold(),
-                    display_name=payload.display_name,
-                    scopes=[],
-                    token_version=0,
+        password_hash = (
+            await run_cpu_task(hash_password, password) if password else None
+        )
+        async with AsyncExitStack() as stack:
+            if id and password_hash:
+                await stack.enter_async_context(
+                    login_locks[int(token_hash(f"pwd:{id}")[:2], 16) % 64]
                 )
-                db.add(row)
-            elif payload.username and payload.username.casefold() != row.username:
-                raise HTTPException(400, "用户名不可修改")
-            existing = {
-                (item["tenant_id"], item["organization_unit_id"]): item["id"] for item in row.scopes
-            }
-            row.scopes = [
-                {
-                    "id": existing.get(pair, uuid4().hex),
-                    "tenant_id": pair[0],
-                    "organization_unit_id": pair[1],
+            async with app.state.sessions() as db:
+                row = await db.get(Account, id) if id else None
+                if id and row is None:
+                    raise HTTPException(404, "账号不存在")
+                if row is None:
+                    if not payload.username or not password_hash:
+                        raise HTTPException(400, "请输入用户名和初始密码")
+                    row = Account(
+                        id=uuid4().hex,
+                        username=payload.username.casefold(),
+                        display_name=payload.display_name,
+                        scopes=[],
+                        token_version=0,
+                    )
+                    db.add(row)
+                elif payload.username and payload.username.casefold() != row.username:
+                    raise HTTPException(400, "用户名不可修改")
+                existing = {
+                    (item["tenant_id"], item["organization_unit_id"]): item["id"]
+                    for item in row.scopes
                 }
-                for pair in pairs
-            ]
-            row.display_name, row.email, row.active = (
-                payload.display_name,
-                payload.email,
-                payload.active,
-            )
-            if password:
-                row.password_hash = await run_cpu_task(hash_password, password)
-                row.token_version += 1
-            try:
-                await db.commit()
-            except IntegrityError as exc:
-                await db.rollback()
-                raise HTTPException(409, "用户名已存在") from exc
-            return row.public(admin=True)
+                row.scopes = [
+                    {
+                        "id": existing.get(pair, uuid4().hex),
+                        "tenant_id": pair[0],
+                        "organization_unit_id": pair[1],
+                    }
+                    for pair in pairs
+                ]
+                was_active = bool(row.active)
+                row.display_name, row.email, row.active = (
+                    payload.display_name,
+                    payload.email,
+                    payload.active,
+                )
+                revoked = False
+                if password_hash:
+                    row.password_hash = password_hash
+                    revoked = True
+                if was_active and not payload.active:
+                    revoked = True
+                if revoked:
+                    row.token_version += 1
+                try:
+                    await db.commit()
+                except IntegrityError as exc:
+                    await db.rollback()
+                    raise HTTPException(409, "用户名已存在") from exc
+                return row.public(admin=True)
 
     @app.post("/api/admin/accounts", status_code=201)
     async def create_account(payload: AccountWrite, request: Request) -> Any:
@@ -575,30 +720,128 @@ def create_app(
     @app.patch("/api/conversations/{id}")
     async def update_conversation(id: str, payload: ConversationPatch, request: Request) -> Any:
         account = await current(request, mutate=True)
-        await owned(account, id)
+        conversation = await owned(account, id)
         async with app.state.sessions() as db:
             row = await db.get(Conversation, id)
+            if row is None:
+                raise HTTPException(404, "会话不存在")
             if payload.title is not None:
                 row.title = payload.title
             if payload.archived is not None:
                 row.archived = payload.archived
             row.updated_at = time.time()
             await db.commit()
-            return conversation_public(row)
+            updated = conversation_public(row)
+        # Best-effort sync to agent runtime so manual renames lock out auto-title overwrite.
+        if payload.title is not None or payload.archived is not None:
+            try:
+                scope = await bound_scope(account, conversation.scope_id)
+            except HTTPException:
+                scope = None
+            if scope is not None:
+                sync_body: dict[str, Any] = {
+                    "conversation_id": conversation.id,
+                    "tenant_code": scope["tenant_code"],
+                    "active_organization_unit_id": scope["organization_unit_id"],
+                    "principal_id": account.id,
+                    "principal_type": "user",
+                    "user_name": account.display_name or account.username,
+                }
+                if payload.title is not None:
+                    sync_body["title"] = payload.title
+                if payload.archived is not None:
+                    sync_body["archived"] = payload.archived
+                sync_headers: dict[str, str] = {}
+                service_token = settings.agent_service_token.get_secret_value().strip()
+                if service_token:
+                    sync_headers["x-zhizhi-service-token"] = service_token
+                try:
+                    sync_resp = await app.state.http.patch(
+                        f"/api/agent/conversations/{_safe_path_segment(id, '会话 ID')}",
+                        json=sync_body,
+                        headers=sync_headers,
+                        timeout=5.0,
+                    )
+                    if sync_resp.status_code >= 400:
+                        logger.warning(
+                            "Failed to sync conversation update to agent runtime: "
+                            "conversation_id=%s status=%s",
+                            id,
+                            sync_resp.status_code,
+                        )
+                except httpx.RequestError as exc:
+                    logger.warning(
+                        "Error syncing conversation update to agent runtime: "
+                        "conversation_id=%s error=%s",
+                        id,
+                        exc,
+                    )
+        return updated
 
     @app.get("/api/conversations/{id}/capabilities")
-    async def capabilities(id: str, request: Request) -> Response:
+    async def capabilities(
+        id: str,
+        request: Request,
+        agent_key: str = Query(default="", max_length=64),
+    ) -> Response:
+        query = await context(await current(request), id)
+        if agent_key:
+            query = {**query, "agent_key": agent_key}
+        return await forward("GET", "/api/agent/capabilities", query=query)
+
+    @app.get("/api/conversations/{id}/agents")
+    async def conversation_agents(id: str, request: Request) -> Response:
         return await forward(
-            "GET", "/api/agent/capabilities", query=await context(await current(request), id)
+            "GET", "/api/agent/agents", query=await context(await current(request), id)
+        )
+
+    @app.get("/api/conversations/{id}/subagents/{child_conversation_id}/messages")
+    async def subagent_messages(
+        id: str,
+        child_conversation_id: str,
+        request: Request,
+        limit: int = Query(100, ge=1, le=200),
+    ) -> Response:
+        query = {**await context(await current(request), id), "limit": limit}
+        return await forward(
+            "GET",
+            f"/api/agent/conversations/{_safe_path_segment(id, '会话 ID')}/subagents/{_safe_path_segment(child_conversation_id, '子会话 ID')}/messages",
+            query=query,
+        )
+
+    @app.get("/api/feedback/options")
+    async def feedback_options(request: Request) -> Response:
+        await current(request)
+        return await forward("GET", "/api/agent/feedback/options")
+
+    @app.post("/api/conversations/{id}/feedback")
+    async def submit_feedback(id: str, payload: FeedbackSubmit, request: Request) -> Response:
+        ctx = await context(await current(request, mutate=True), id, write=True)
+        return await forward(
+            "POST",
+            f"/api/agent/conversations/{_safe_path_segment(id, '会话 ID')}/feedback",
+            body={**ctx, **payload.model_dump()},
         )
 
     @app.get("/api/conversations/{id}/slash-candidates")
-    async def candidates(id: str, request: Request) -> Any:
+    async def candidates(
+        id: str,
+        request: Request,
+        agent_key: str = Query(default="", max_length=64),
+    ) -> Any:
         ctx = await context(await current(request), id)
+        if agent_key:
+            ctx = {**ctx, "agent_key": agent_key}
+        candidate_headers: dict[str, str] = {}
+        service_token = settings.agent_service_token.get_secret_value().strip()
+        if service_token:
+            candidate_headers["x-zhizhi-service-token"] = service_token
         try:
             results = await asyncio.gather(
                 *(
-                    app.state.http.get(f"/api/agent/{kind}", params=ctx)
+                    app.state.http.get(
+                        f"/api/agent/{kind}", params=ctx, headers=candidate_headers
+                    )
                     for kind in ("skills", "scenes")
                 )
             )
@@ -608,9 +851,19 @@ def create_app(
         for result in results:
             if result.status_code != 200:
                 return Response(
-                    result.content, status_code=result.status_code, media_type="application/json"
+                    result.content,
+                    status_code=result.status_code,
+                    media_type=result.headers.get("content-type", "application/json"),
+                    headers={"x-content-type-options": "nosniff"},
                 )
-            items.extend(result.json()["items"])
+            try:
+                body = result.json()
+            except ValueError as exc:
+                raise HTTPException(502, "Agent 服务返回了无效数据") from exc
+            page_items = body.get("items") if isinstance(body, dict) else None
+            if not isinstance(page_items, list):
+                raise HTTPException(502, "Agent 服务返回了无效数据")
+            items.extend(page_items)
         return {"items": items}
 
     @app.get("/api/conversations/{id}/messages")
@@ -624,14 +877,16 @@ def create_app(
         if before_sequence is not None:
             query["before_sequence"] = before_sequence
         return await forward(
-            "GET", f"/api/agent/conversations/{quote(id, safe='')}/messages", query=query
+            "GET",
+            f"/api/agent/conversations/{_safe_path_segment(id, '会话 ID')}/messages",
+            query=query,
         )
 
     @app.get("/api/conversations/{id}/pending-ask")
     async def pending(id: str, request: Request) -> Response:
         return await forward(
             "GET",
-            f"/api/agent/conversations/{quote(id, safe='')}/pending-ask",
+            f"/api/agent/conversations/{_safe_path_segment(id, '会话 ID')}/pending-ask",
             query=await context(await current(request), id),
         )
 
@@ -639,6 +894,11 @@ def create_app(
     async def chat(id: str, payload: Chat, request: Request) -> Response:
         account = await current(request, mutate=True)
         ctx = await context(account, id, write=True)
+        manual_title: str | None = None
+        async with app.state.sessions() as db:
+            existing_row = await db.get(Conversation, id)
+            if existing_row is not None and existing_row.title and existing_row.title != "新对话":
+                manual_title = existing_row.title
         result = await forward(
             "POST",
             "/api/agent/chat/stream",
@@ -646,12 +906,39 @@ def create_app(
             stream=True,
         )
         if result.status_code == 200:
-            async with app.state.sessions() as db:
-                row = await db.get(Conversation, id)
-                if row.title == "新对话" and payload.content:
-                    row.title = payload.content.replace("\n", " ")[:80]
-                row.updated_at = time.time()
-                await db.commit()
+            try:
+                async with app.state.sessions() as db:
+                    row = await db.get(Conversation, id)
+                    if row is not None:
+                        if row.title == "新对话" and payload.content:
+                            row.title = payload.content.replace("\n", " ")[:80]
+                        row.updated_at = time.time()
+                        await db.commit()
+            except BaseException:
+                close_upstream = getattr(result, "_close_upstream", None)
+                if callable(close_upstream):
+                    await close_upstream()
+                else:
+                    body_iter = getattr(result, "body_iterator", None)
+                    aclose = getattr(body_iter, "aclose", None)
+                    if callable(aclose):
+                        await aclose()
+                raise
+            if manual_title is not None:
+                # Best-effort sync manual title set before turn 1 so auto-title does not overwrite it.
+                sync_headers: dict[str, str] = {}
+                service_token = settings.agent_service_token.get_secret_value().strip()
+                if service_token:
+                    sync_headers["x-zhizhi-service-token"] = service_token
+                try:
+                    await app.state.http.patch(
+                        f"/api/agent/conversations/{_safe_path_segment(id, '会话 ID')}",
+                        json={**ctx, "title": manual_title},
+                        headers=sync_headers,
+                        timeout=3.0,
+                    )
+                except httpx.RequestError:
+                    pass
         return result
 
     @app.post("/api/conversations/{id}/chat/ask-answer")
@@ -671,7 +958,7 @@ def create_app(
     async def interrupt(id: str, request: Request) -> Response:
         return await forward(
             "POST",
-            f"/api/agent/conversations/{quote(id, safe='')}/interrupt",
+            f"/api/agent/conversations/{_safe_path_segment(id, '会话 ID')}/interrupt",
             body=await context(await current(request, mutate=True), id),
         )
 
@@ -681,16 +968,20 @@ def create_app(
         request: Request,
         request_id: Annotated[str, Form(min_length=1, max_length=64)],
         file: Annotated[UploadFile, File()],
+        agent_key: Annotated[str, Form(max_length=64)] = "",
     ) -> Response:
         ctx = await context(await current(request, mutate=True), id, write=True)
         data = await file.read(configuration.max_image_bytes + 1)
         await file.close()
         if len(data) > configuration.max_image_bytes:
             raise HTTPException(413, "图片超过上传限制")
+        form_data = {**ctx, "request_id": request_id}
+        if agent_key:
+            form_data["agent_key"] = agent_key
         return await forward(
             "POST",
             "/api/agent/chat/attachments",
-            data={**ctx, "request_id": request_id},
+            data=form_data,
             files={"file": ("image", data, file.content_type or "application/octet-stream")},
         )
 
@@ -698,7 +989,7 @@ def create_app(
     async def download(id: str, attachment_id: str, request: Request) -> Response:
         return await forward(
             "GET",
-            f"/api/agent/chat/attachments/{quote(attachment_id, safe='')}",
+            f"/api/agent/chat/attachments/{_safe_path_segment(attachment_id, '附件 ID')}",
             query=await context(await current(request), id),
             stream=True,
         )

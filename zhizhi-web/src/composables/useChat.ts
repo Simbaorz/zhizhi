@@ -4,25 +4,31 @@ import {
   answerAsk,
   ApiError,
   attachmentUrl,
+  getAvailableAgents,
   getCapabilities,
   getConversationState,
+  getFeedbackOptions,
   getMessages,
   getSlashCandidates,
   interruptConversation,
   streamChat,
+  submitTurnFeedback,
   uploadAttachment,
 } from "@/api/client";
 import type {
+  AgentSession,
   AskQuestion,
+  AvailableAgentView,
   ChatAttachment,
   ChatCapabilities,
   ChatMessage,
-  AgentSession,
   MessagePage,
   PendingAsk,
   SlashCandidate,
   SlashTarget,
   StreamEvent,
+  TurnFeedbackOptions,
+  TurnFeedbackRecord,
 } from "@/types";
 import { normalizeToolResultEvent } from "@/utils/messages";
 
@@ -36,7 +42,14 @@ const DEFAULT_CAPABILITIES: ChatCapabilities = {
 export function useChat() {
   const session = ref<AgentSession | null>(null);
   const messages = ref<ChatMessage[]>([]);
-  const targets = ref<SlashCandidate[]>([]);
+  const rawTargets = ref<SlashCandidate[]>([]);
+  const availableAgents = ref<AvailableAgentView[]>([]);
+  const selectedAgentKey = ref("");
+  const boundAgentKey = ref("");
+  const boundAgentName = ref("");
+  const feedbackOptions = ref<TurnFeedbackOptions | null>(null);
+  const feedbackByRun = ref<Record<string, TurnFeedbackRecord>>({});
+  const lastAutoTitle = ref<{ conversationId: string; title: string } | null>(null);
   const capabilities = ref<ChatCapabilities>(DEFAULT_CAPABILITIES);
   const capabilitiesLoaded = ref(false);
   const pendingAsk = ref<PendingAsk | null>(null);
@@ -49,6 +62,35 @@ export function useChat() {
   const nextBeforeSequence = ref<number | null>(null);
   let activeController: AbortController | null = null;
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let bootstrapSeq = 0;
+  let agentSelectSeq = 0;
+
+  const activeAgent = computed<AvailableAgentView | null>(() => {
+    const key = boundAgentKey.value || selectedAgentKey.value;
+    return availableAgents.value.find((a) => a.agent_key === key) ?? availableAgents.value[0] ?? null;
+  });
+
+  const targets = computed<SlashCandidate[]>(() => {
+    const agent = activeAgent.value;
+    const filtered = rawTargets.value.filter((item) => {
+      if (!agent) return true;
+      if (item.kind === "scene" && !agent.show_scene) return false;
+      if (item.kind === "skill" && !agent.show_skill) return false;
+      return true;
+    });
+    if (agent && agent.show_subagent && agent.subagents.length > 0) {
+      return [
+        ...filtered,
+        ...agent.subagents.map((sub) => ({
+          kind: "subagent" as const,
+          asset_key: sub.agent_key,
+          name: sub.name,
+          description: sub.description || "委派给专项子智能体处理",
+        })),
+      ];
+    }
+    return filtered;
+  });
 
   function stopRecovery(): void {
     if (recoveryTimer !== null) clearTimeout(recoveryTimer);
@@ -74,34 +116,53 @@ export function useChat() {
   );
 
   async function bootstrap(nextSession: AgentSession): Promise<void> {
+    const seq = ++bootstrapSeq;
+    agentSelectSeq += 1;
     stopRecovery();
+    activeController?.abort();
+    activeController = null;
+    streaming.value = false;
     session.value = nextSession;
     messages.value = [];
-    targets.value = [];
+    rawTargets.value = [];
+    availableAgents.value = [];
+    selectedAgentKey.value = "";
+    boundAgentKey.value = "";
+    boundAgentName.value = "";
+    feedbackByRun.value = {};
     pendingAsk.value = null;
     runState.value = null;
+    lastAutoTitle.value = null;
     errorMessage.value = "";
     capabilities.value = DEFAULT_CAPABILITIES;
     capabilitiesLoaded.value = false;
     loading.value = true;
 
-    const [capabilityResult, targetsResult, messagesResult, stateResult] =
+    const [capabilityResult, targetsResult, messagesResult, stateResult, agentsResult, fbResult] =
       await Promise.allSettled([
         getCapabilities(nextSession),
         getSlashCandidates(nextSession),
         getMessages(nextSession),
         getConversationState(nextSession),
+        getAvailableAgents(nextSession),
+        feedbackOptions.value ? Promise.resolve(feedbackOptions.value) : getFeedbackOptions(),
       ]);
 
+    if (seq !== bootstrapSeq || session.value?.conversation_id !== nextSession.conversation_id) {
+      return;
+    }
+
     const errors: string[] = [];
+    let capabilityError = "";
+    let targetError = "";
     if (capabilityResult.status === "fulfilled") {
       capabilities.value = capabilityResult.value;
       capabilitiesLoaded.value = true;
     } else {
-      errors.push(errorText(capabilityResult.reason, "模型能力加载失败"));
+      capabilityError = errorText(capabilityResult.reason, "模型能力加载失败");
     }
-    if (targetsResult.status === "fulfilled") targets.value = targetsResult.value;
-    else errors.push(errorText(targetsResult.reason, "Skill 与 Scene 加载失败"));
+    if (targetsResult.status === "fulfilled") rawTargets.value = targetsResult.value;
+    else targetError = errorText(targetsResult.reason, "Skill 与 Scene 加载失败");
     if (messagesResult.status === "fulfilled") applyMessagePage(messagesResult.value);
     else errors.push(errorText(messagesResult.reason, "历史消息加载失败"));
     if (stateResult.status === "fulfilled") {
@@ -110,16 +171,117 @@ export function useChat() {
     } else {
       errors.push(errorText(stateResult.reason, "会话状态加载失败"));
     }
-    errorMessage.value = unique(errors).join("；");
+    if (agentsResult.status === "fulfilled") {
+      availableAgents.value = agentsResult.value.items;
+      selectedAgentKey.value =
+        boundAgentKey.value
+        || agentsResult.value.default_agent_key
+        || agentsResult.value.items[0]?.agent_key
+        || "";
+    }
+    if (fbResult.status === "fulfilled") {
+      feedbackOptions.value = fbResult.value;
+    }
+    if (
+      agentsResult.status === "fulfilled"
+      && !boundAgentKey.value
+      && !agentsResult.value.default_agent_key
+      && selectedAgentKey.value
+    ) {
+      const [fallbackCapResult, fallbackTargetResult] = await Promise.allSettled([
+        getCapabilities(nextSession, selectedAgentKey.value),
+        getSlashCandidates(nextSession, selectedAgentKey.value),
+      ]);
+      if (seq !== bootstrapSeq || session.value?.conversation_id !== nextSession.conversation_id) {
+        return;
+      }
+      if (fallbackCapResult.status === "fulfilled") {
+        capabilities.value = fallbackCapResult.value;
+        capabilitiesLoaded.value = true;
+        capabilityError = "";
+      } else {
+        capabilities.value = DEFAULT_CAPABILITIES;
+        capabilitiesLoaded.value = false;
+        capabilityError = errorText(fallbackCapResult.reason, "模型能力加载失败");
+      }
+      if (fallbackTargetResult.status === "fulfilled") {
+        rawTargets.value = fallbackTargetResult.value;
+        targetError = "";
+      } else {
+        rawTargets.value = [];
+        targetError = errorText(fallbackTargetResult.reason, "Skill 与 Scene 加载失败");
+      }
+    }
+    errorMessage.value = unique([capabilityError, targetError, ...errors]).join("；");
     loading.value = false;
     scheduleRecovery();
+  }
+
+  async function selectAgent(agentKey: string): Promise<void> {
+    if (boundAgentKey.value || streaming.value) return;
+    const reqSeq = ++agentSelectSeq;
+    selectedAgentKey.value = agentKey;
+    capabilities.value = DEFAULT_CAPABILITIES;
+    capabilitiesLoaded.value = false;
+    rawTargets.value = [];
+    errorMessage.value = "";
+    const current = session.value;
+    if (!current) return;
+    const [capResult, targetResult] = await Promise.allSettled([
+      getCapabilities(current, agentKey),
+      getSlashCandidates(current, agentKey),
+    ]);
+    if (
+      reqSeq !== agentSelectSeq
+      || session.value?.conversation_id !== current.conversation_id
+      || selectedAgentKey.value !== agentKey
+    ) {
+      return;
+    }
+    const errors: string[] = [];
+    if (capResult.status === "fulfilled") {
+      capabilities.value = capResult.value;
+      capabilitiesLoaded.value = true;
+    } else {
+      errors.push(errorText(capResult.reason, "模型能力加载失败"));
+    }
+    if (targetResult.status === "fulfilled") {
+      rawTargets.value = targetResult.value;
+    } else {
+      errors.push(errorText(targetResult.reason, "Skill 与 Scene 加载失败"));
+    }
+    if (errors.length) {
+      errorMessage.value = unique(errors).join("；");
+    }
+  }
+
+  async function submitFeedback(
+    runId: string,
+    rating: "up" | "down",
+    errorTypes: string[] = [],
+    correctionText = "",
+  ): Promise<void> {
+    const current = session.value;
+    if (!current || !runId) return;
+    const record = await submitTurnFeedback(current, {
+      run_id: runId,
+      rating,
+      error_types: errorTypes,
+      correction_text: correctionText,
+    });
+    if (session.value?.conversation_id !== current.conversation_id) return;
+    feedbackByRun.value = { ...feedbackByRun.value, [runId]: record };
   }
 
   async function refreshCatalogs(): Promise<void> {
     const current = session.value;
     if (!current) return;
+    const agentKey = boundAgentKey.value || selectedAgentKey.value || "";
     try {
-      targets.value = await getSlashCandidates(current);
+      const nextTargets = await getSlashCandidates(current, agentKey);
+      if (session.value?.conversation_id === current.conversation_id) {
+        rawTargets.value = nextTargets;
+      }
     } catch {
       // Keep the last successfully loaded catalog when a background refresh fails.
     }
@@ -132,15 +294,21 @@ export function useChat() {
     loadingOlder.value = true;
     try {
       const page = await getMessages(current, beforeSequence);
+      if (session.value?.conversation_id !== current.conversation_id) return;
       const existingIds = new Set(messages.value.map((message) => message.message_id));
       messages.value = [
         ...page.messages.filter((message) => !existingIds.has(message.message_id)),
         ...messages.value,
       ];
+      if (page.feedback_by_run) {
+        feedbackByRun.value = { ...page.feedback_by_run, ...feedbackByRun.value };
+      }
       hasMoreMessages.value = page.has_more;
       nextBeforeSequence.value = page.next_before_sequence;
     } catch (error) {
-      errorMessage.value = errorText(error, "更早消息加载失败");
+      if (session.value?.conversation_id === current.conversation_id) {
+        errorMessage.value = errorText(error, "更早消息加载失败");
+      }
     } finally {
       loadingOlder.value = false;
     }
@@ -159,14 +327,22 @@ export function useChat() {
     streaming.value = true;
     runState.value = "running";
     pendingAsk.value = null;
-    activeController = new AbortController();
+    const controller = new AbortController();
+    activeController = controller;
 
     let attachments: ChatAttachment[] = [];
+    const activeAgentKey = boundAgentKey.value || selectedAgentKey.value || "";
     try {
       attachments = files.length
         ? await Promise.all(
             files.map(async (file) => {
-              const attachment = await uploadAttachment(current, requestId, file);
+              const attachment = await uploadAttachment(
+                current,
+                requestId,
+                file,
+                activeAgentKey,
+                controller.signal,
+              );
               return {
                 ...attachment,
                 preview_url: attachmentUrl(current, attachment.attachment_id),
@@ -174,6 +350,13 @@ export function useChat() {
             }),
           )
         : [];
+
+      if (
+        controller.signal.aborted ||
+        session.value?.conversation_id !== current.conversation_id
+      ) {
+        return;
+      }
 
       messages.value.push({
         message_id: requestId,
@@ -197,20 +380,35 @@ export function useChat() {
         attachmentIds: attachments.map((item) => item.attachment_id),
         requestId,
         slashTarget,
-        signal: activeController.signal,
-        onEvent: applyStreamEvent,
+        agentKey: boundAgentKey.value || selectedAgentKey.value || undefined,
+        signal: controller.signal,
+        onEvent: (event) => {
+          if (session.value?.conversation_id === current.conversation_id) {
+            applyStreamEvent(event);
+          }
+        },
       });
-      await refreshAuthoritativeState();
+      if (session.value?.conversation_id === current.conversation_id) {
+        await refreshAuthoritativeState();
+      }
     } catch (error) {
-      if (!isAbortError(error)) {
+      if (
+        !isAbortError(error) &&
+        !controller.signal.aborted &&
+        session.value?.conversation_id === current.conversation_id
+      ) {
         errorMessage.value = errorText(error, "消息发送失败");
         appendErrorMessage(errorMessage.value, requestId);
       }
     } finally {
-      activeController = null;
-      streaming.value = false;
-      if (runState.value === "running") runState.value = "completed";
-      scheduleRecovery();
+      if (activeController === controller) {
+        activeController = null;
+      }
+      if (session.value?.conversation_id === current.conversation_id) {
+        streaming.value = false;
+        if (runState.value === "running") runState.value = "completed";
+        scheduleRecovery();
+      }
     }
   }
 
@@ -227,7 +425,8 @@ export function useChat() {
     errorMessage.value = "";
     streaming.value = true;
     runState.value = "running";
-    activeController = new AbortController();
+    const controller = new AbortController();
+    activeController = controller;
     try {
       await answerAsk({
         session: current,
@@ -235,19 +434,37 @@ export function useChat() {
         answers,
         status,
         requestId,
-        signal: activeController.signal,
-        onEvent: applyStreamEvent,
+        signal: controller.signal,
+        onEvent: (event) => {
+          if (session.value?.conversation_id === current.conversation_id) {
+            applyStreamEvent(event);
+          }
+        },
       });
-      await refreshAuthoritativeState();
+      if (session.value?.conversation_id === current.conversation_id) {
+        await refreshAuthoritativeState();
+      }
     } catch (error) {
-      if (!isAbortError(error)) {
+      if (
+        !isAbortError(error) &&
+        !controller.signal.aborted &&
+        session.value?.conversation_id === current.conversation_id
+      ) {
         errorMessage.value = errorText(error, "补充信息提交失败");
         pendingAsk.value = ask;
+        runState.value = "waiting_input";
       }
     } finally {
-      activeController = null;
-      streaming.value = false;
-      scheduleRecovery();
+      if (activeController === controller) {
+        activeController = null;
+      }
+      if (session.value?.conversation_id === current.conversation_id) {
+        streaming.value = false;
+        if (runState.value === "running") {
+          runState.value = pendingAsk.value ? "waiting_input" : "completed";
+        }
+        scheduleRecovery();
+      }
     }
   }
 
@@ -270,14 +487,22 @@ export function useChat() {
 
 
   function reset(): void {
+    bootstrapSeq += 1;
+    agentSelectSeq += 1;
     stopRecovery();
     activeController?.abort();
     activeController = null;
     session.value = null;
     messages.value = [];
-    targets.value = [];
+    rawTargets.value = [];
+    availableAgents.value = [];
+    selectedAgentKey.value = "";
+    boundAgentKey.value = "";
+    boundAgentName.value = "";
+    feedbackByRun.value = {};
     pendingAsk.value = null;
     runState.value = null;
+    lastAutoTitle.value = null;
     loading.value = false;
     loadingOlder.value = false;
     streaming.value = false;
@@ -307,6 +532,14 @@ export function useChat() {
     nextBeforeSequence.value = page.next_before_sequence;
     runState.value = page.run_state;
     pendingAsk.value = pendingAskFromPayload(page.pending_ask);
+    if (page.agent_key) {
+      boundAgentKey.value = page.agent_key;
+      boundAgentName.value = page.agent_name || page.agent_key;
+      selectedAgentKey.value = page.agent_key;
+    }
+    if (page.feedback_by_run) {
+      feedbackByRun.value = { ...feedbackByRun.value, ...page.feedback_by_run };
+    }
   }
 
   function applyStreamEvent(streamEvent: StreamEvent): void {
@@ -386,6 +619,70 @@ export function useChat() {
       });
       pendingAsk.value = pendingAskFromPayload(payload);
       runState.value = "waiting_input";
+      return;
+    }
+    if (streamEvent.event === "subagent_event" || streamEvent.event === "subagent") {
+      const childConversationId = stringValue(data.child_conversation_id);
+      const parentToolMessageId = stringValue(data.parent_tool_message_id);
+      if (childConversationId) {
+        let idx = parentToolMessageId
+          ? messages.value.findIndex((m) => m.message_id === parentToolMessageId)
+          : -1;
+        if (idx < 0) {
+          for (let i = messages.value.length - 1; i >= 0; i -= 1) {
+            const candidate = messages.value[i];
+            if (
+              candidate.kind === "tool_use"
+              && stringValue(candidate.payload.tool_name) === "delegate_agent"
+              && !stringValue(candidate.payload.child_conversation_id)
+            ) {
+              idx = i;
+              break;
+            }
+          }
+        }
+        if (idx >= 0) {
+          const target = messages.value[idx];
+          messages.value[idx] = {
+            ...target,
+            payload: { ...target.payload, child_conversation_id: childConversationId },
+          };
+        }
+      }
+      return;
+    }
+    if (streamEvent.event === "conversation_title_updated") {
+      const title = stringValue(data.title).trim();
+      if (title) {
+        lastAutoTitle.value = { conversationId: current.conversation_id, title };
+      }
+      return;
+    }
+    if (streamEvent.event === "image_analysis") {
+      const phase = stringValue(data.phase);
+      const existingIdx = messages.value.findIndex(
+        (m) => m.kind === "image_analysis" && m.request_id === requestId,
+      );
+      const fallbackContent =
+        phase === "started"
+          ? "正在识别图片内容…"
+          : phase === "failed"
+            ? "图片识别失败"
+            : phase === "cancelled"
+              ? "已取消图片识别"
+              : "已完成图片识别";
+      const nextMsg: ChatMessage = {
+        ...base,
+        role: "system",
+        kind: "image_analysis",
+        content: stringValue(data.content) || stringValue(data.display_content) || fallbackContent,
+        payload: { phase },
+      };
+      if (existingIdx >= 0) {
+        messages.value[existingIdx] = nextMsg;
+      } else {
+        messages.value.push(nextMsg);
+      }
       return;
     }
     if (streamEvent.event === "memory_compaction") {
@@ -481,6 +778,14 @@ export function useChat() {
     session,
     messages,
     targets,
+    availableAgents,
+    activeAgent,
+    selectedAgentKey,
+    boundAgentKey,
+    boundAgentName,
+    feedbackOptions,
+    feedbackByRun,
+    lastAutoTitle,
     capabilities,
     imageSupportStatus,
     pendingAsk,
@@ -491,6 +796,8 @@ export function useChat() {
     errorMessage,
     hasMoreMessages,
     bootstrap,
+    selectAgent,
+    submitFeedback,
     refreshCatalogs,
     loadOlderMessages,
     sendMessage,

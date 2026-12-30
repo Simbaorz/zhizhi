@@ -308,6 +308,8 @@ class AdminNavigationItem(BaseModel):
     permission_code: str
     permission_codes: tuple[str, ...] = Field(default_factory=tuple)
     super_only: bool = False
+    group_key: str = ""
+    group_label: str = ""
 
 
 class AdminSessionUser(BaseModel):
@@ -322,10 +324,20 @@ class AdminSessionUser(BaseModel):
 
     @property
     def permission_codes(self) -> tuple[str, ...]:
-        codes = [permission.permission_code for permission in self.permissions]
+        codes = [
+            permission.permission_code
+            for permission in self.permissions
+            if permission.status == "active"
+        ]
         for member in self.active_tenant_members():
+            if not member.granted_scopes:
+                continue
             for role in member.active_roles:
-                codes.extend(permission.permission_code for permission in role.permissions)
+                codes.extend(
+                    permission.permission_code
+                    for permission in role.permissions
+                    if permission.status == "active"
+                )
         return tuple(dict.fromkeys(codes))
 
     def active_tenant_members(self) -> tuple[AdminTenantMember, ...]:
@@ -338,7 +350,8 @@ class AdminSessionUser(BaseModel):
                 continue
             for role in member.active_roles:
                 for permission in role.permissions:
-                    permissions[permission.id] = permission
+                    if permission.status == "active":
+                        permissions[permission.id] = permission
         return tuple(permissions.values())
 
     def permission_codes_for_scope(self, scope: AdminScopeRef) -> tuple[str, ...]:

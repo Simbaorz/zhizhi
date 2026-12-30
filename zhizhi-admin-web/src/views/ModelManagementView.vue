@@ -41,12 +41,17 @@ import type {
   ManagedTenant,
 } from "@/types/admin";
 
-const props = withDefaults(defineProps<{ mode?: "global" | "tenant" }>(), { mode: "tenant" });
+const props = withDefaults(
+  defineProps<{ mode?: "global" | "tenant"; bindingsOnly?: boolean }>(),
+  { mode: "tenant", bindingsOnly: false },
+);
 type ActiveTab = "models" | "availability" | "bindings";
 type DrawerMode = "model-create" | "model-edit" | "model-test" | "model-credentials" | "availability-create" | "binding-create" | "binding-edit";
 
 const scopeStore = useScopeStore();
-const activeTab = ref<ActiveTab>(props.mode === "global" ? "models" : "availability");
+const activeTab = ref<ActiveTab>(
+  props.mode === "global" ? "models" : props.bindingsOnly ? "bindings" : "availability",
+);
 const loading = ref(false);
 const saving = ref(false);
 const testing = ref(false);
@@ -138,6 +143,9 @@ const activeRecordUnit = computed(() => {
   return activeTab.value === "availability" ? "条可用配置" : "条默认配置";
 });
 
+let tenantResourcesSeq = 0;
+let skipTenantWatchFor: string | null = null;
+
 async function loadAll(): Promise<void> {
   loading.value = true;
   try {
@@ -150,9 +158,13 @@ async function loadAll(): Promise<void> {
       listLLMModels({ pageSize: 100 }),
     ]);
     const preferred = props.mode === "tenant" ? scopeStore.currentTenantId : tenantId.value;
-    tenantId.value = tenants.value.some((item) => item.id === preferred)
+    const nextTenantId = tenants.value.some((item) => item.id === preferred)
       ? preferred
       : tenants.value[0]?.id ?? "";
+    if (nextTenantId !== tenantId.value) {
+      skipTenantWatchFor = nextTenantId;
+      tenantId.value = nextTenantId;
+    }
     await loadTenantResources();
   } catch (error) {
     notifyError(error, "加载模型管理数据失败");
@@ -185,7 +197,9 @@ function changeModelPage(page: number): void { modelPage.value = page; void load
 
 async function loadTenantResources(): Promise<void> {
   if (props.mode === "global") return;
-  if (!tenantId.value) {
+  const reqId = ++tenantResourcesSeq;
+  const targetTenantId = tenantId.value;
+  if (!targetTenantId) {
     units.value = [];
     entitlements.value = [];
     bindings.value = [];
@@ -193,14 +207,16 @@ async function loadTenantResources(): Promise<void> {
   }
   try {
     const [organizationUnits, available, selected] = await Promise.all([
-      listOrganizationUnits(tenantId.value),
-      listLLMEntitlements(tenantId.value, { pageSize: 100 }),
-      listLLMBindingPage(tenantId.value, { pageSize: 100 }),
+      listOrganizationUnits(targetTenantId),
+      listLLMEntitlements(targetTenantId, { pageSize: 100 }),
+      listLLMBindingPage(targetTenantId, { pageSize: 100 }),
     ]);
+    if (reqId !== tenantResourcesSeq) return;
     units.value = organizationUnits;
     entitlements.value = available.items;
     bindings.value = selected.items;
   } catch (error) {
+    if (reqId !== tenantResourcesSeq) return;
     notifyError(error, "加载租户模型分配失败");
   }
 }
@@ -492,7 +508,23 @@ function closeDrawer(): void {
   }
 }
 
-watch(tenantId, loadTenantResources);
+watch(tenantId, (next) => {
+  if (skipTenantWatchFor !== null && next === skipTenantWatchFor) {
+    skipTenantWatchFor = null;
+    return;
+  }
+  skipTenantWatchFor = null;
+  void loadTenantResources();
+});
+watch(
+  () => scopeStore.currentTenantId,
+  (nextTenantId) => {
+    if (props.mode !== "tenant" || !nextTenantId) return;
+    if (tenants.value.some((item) => item.id === nextTenantId) && tenantId.value !== nextTenantId) {
+      tenantId.value = nextTenantId;
+    }
+  },
+);
 watch(() => scopeForm.scopeType, (value) => { if (value === "tenant") scopeForm.organizationUnitId = ""; });
 onMounted(loadAll);
 </script>
@@ -503,7 +535,7 @@ onMounted(loadAll);
     :class="{ 'is-global-mode': mode === 'global' }"
     v-loading="loading"
   >
-    <header v-if="mode === 'tenant'" class="model-local-head">
+    <header v-if="mode === 'tenant' && !bindingsOnly" class="model-local-head">
       <div>
         <h1>模型管理</h1>
         <p>管理当前租户的可用模型与默认模型。</p>
@@ -513,6 +545,7 @@ onMounted(loadAll);
     <section class="model-management-surface">
       <header class="model-management-toolbar global-resource-toolbar">
         <h2 v-if="mode === 'global'" class="model-global-title global-resource-title">模型配置</h2>
+        <h2 v-else-if="bindingsOnly" class="model-global-title global-resource-title">默认模型绑定</h2>
         <nav v-else class="model-management-tabs" aria-label="模型管理范围">
           <button
             type="button"
@@ -869,7 +902,7 @@ onMounted(loadAll);
         </section>
       </el-form>
 
-      <el-form v-else class="model-drawer-form" label-position="top">
+      <el-form v-else class="model-dialog-form" label-position="top">
         <el-form-item label="作用域">
           <el-radio-group
             v-model="scopeForm.scopeType"
@@ -1185,8 +1218,8 @@ onMounted(loadAll);
   font-size: 0.75rem;
 }
 
-.model-drawer-form :deep(.el-select),
-.model-drawer-form :deep(.el-input-number),
+.model-dialog-form :deep(.el-select),
+.model-dialog-form :deep(.el-input-number),
 .model-config-form :deep(.el-select),
 .model-config-form :deep(.el-input-number) {
   width: 100%;

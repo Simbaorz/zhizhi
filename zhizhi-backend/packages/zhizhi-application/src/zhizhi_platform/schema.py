@@ -7,21 +7,37 @@ from sqlalchemy.sql.schema import MetaData
 
 from gewu_agent_runtime.adapters.mysql import AgentRuntimeBase
 from zhizhi import assets as _assets
+from zhizhi_platform import platform_config as _platform_config_models
+from zhizhi_platform import turn_feedback as _turn_feedback_models
+from zhizhi_platform import variables as _variables_models
+from zhizhi_platform.agents import models as _agent_models
 from zhizhi_platform.audit import mysql as _audit_mysql
 from zhizhi_platform.data_source import repository as _data_source_models
 from zhizhi_platform.database import ZhizhiBase
 from zhizhi_platform.git.adapters.mysql import models as _git_models
 from zhizhi_platform.iam.adapters.mysql import models as _iam_models
 from zhizhi_platform.llm.adapters.mysql import models as _llm_models
+from zhizhi_platform.mcp import models as _mcp_models
+from zhizhi_platform.prompt_management import models as _prompt_models
+from zhizhi_platform.resource_access import models as _resource_access_models
+from zhizhi_platform.runtime_monitor import models as _runtime_monitor_models
 from zhizhi_platform.workspace.adapters.mysql import models as _workspace_models
 
 _MODEL_MODULES = (
     _assets,
+    _agent_models,
     _audit_mysql,
     _git_models,
     _iam_models,
     _llm_models,
     _data_source_models,
+    _mcp_models,
+    _platform_config_models,
+    _prompt_models,
+    _resource_access_models,
+    _runtime_monitor_models,
+    _turn_feedback_models,
+    _variables_models,
     _workspace_models,
 )
 

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import anthropic
 import httpx
+import openai
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 
@@ -15,6 +17,7 @@ from zhizhi_platform.llm.ports import (
     LLMConnectivityResult,
     LLMConnectivityTimeoutError,
 )
+from zhizhi_platform.mcp.client import create_pinned_httpx_transport
 
 
 class ProviderConnectivityTester:
@@ -44,9 +47,17 @@ class ProviderConnectivityTester:
                     pool_timeout_seconds=self._pool_timeout_seconds,
                 )
             raise ValueError("Unsupported model provider.")
-        except httpx.TimeoutException as exc:
+        except (
+            httpx.TimeoutException,
+            openai.APITimeoutError,
+            anthropic.APITimeoutError,
+        ) as exc:
             raise LLMConnectivityTimeoutError from exc
-        except httpx.NetworkError as exc:
+        except (
+            httpx.NetworkError,
+            openai.APIConnectionError,
+            anthropic.APIConnectionError,
+        ) as exc:
             raise LLMConnectivityNetworkError from exc
 
 
@@ -56,29 +67,39 @@ async def _test_openai(
     connect_timeout_seconds: float,
     pool_timeout_seconds: float,
 ) -> LLMConnectivityResult:
-    client = AsyncOpenAI(
-        api_key=_credential_api_key(request.credentials) or "none",
-        base_url=request.endpoint_url or None,
-        timeout=_request_timeout(
-            request.timeout_seconds,
-            connect_seconds=connect_timeout_seconds,
-            pool_seconds=pool_timeout_seconds,
-        ),
+    timeout = _request_timeout(
+        request.timeout_seconds,
+        connect_seconds=connect_timeout_seconds,
+        pool_seconds=pool_timeout_seconds,
     )
-    messages: list[dict[str, str]] = []
-    if request.system_prompt.strip():
-        messages.append({"role": "system", "content": request.system_prompt.strip()})
-    messages.append({"role": "user", "content": request.prompt})
-    request_kwargs: dict[str, Any] = {
-        "model": request.model_name,
-        "messages": messages,
-        "stream": False,
-        **_openai_generation_kwargs(request.generation_config),
-    }
+    http_client = httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=timeout,
+        transport=create_pinned_httpx_transport(error_prefix="LLM endpoint"),
+    )
+    client: AsyncOpenAI | None = None
     try:
+        client = AsyncOpenAI(
+            api_key=_credential_api_key(request.credentials) or "none",
+            base_url=request.endpoint_url or None,
+            timeout=timeout,
+            http_client=http_client,
+        )
+        messages: list[dict[str, str]] = []
+        if request.system_prompt.strip():
+            messages.append({"role": "system", "content": request.system_prompt.strip()})
+        messages.append({"role": "user", "content": request.prompt})
+        request_kwargs: dict[str, Any] = {
+            "model": request.model_name,
+            "messages": messages,
+            "stream": False,
+            **_openai_generation_kwargs(request.generation_config),
+        }
         response: Any = await client.chat.completions.create(**request_kwargs)
     finally:
-        await client.close()
+        if client is not None:
+            await client.close()
+        await http_client.aclose()
     choice = response.choices[0] if response.choices else None
     usage = response.usage
     return LLMConnectivityResult(
@@ -101,30 +122,40 @@ async def _test_anthropic(
     connect_timeout_seconds: float,
     pool_timeout_seconds: float,
 ) -> LLMConnectivityResult:
-    client = AsyncAnthropic(
-        api_key=_credential_api_key(request.credentials),
-        base_url=request.endpoint_url or None,
-        timeout=_request_timeout(
-            request.timeout_seconds,
-            connect_seconds=connect_timeout_seconds,
-            pool_seconds=pool_timeout_seconds,
-        ),
+    timeout = _request_timeout(
+        request.timeout_seconds,
+        connect_seconds=connect_timeout_seconds,
+        pool_seconds=pool_timeout_seconds,
     )
-    kwargs: dict[str, Any] = {
-        "model": request.model_name,
-        "messages": [{"role": "user", "content": request.prompt}],
-        "max_tokens": int(request.generation_config.get("max_tokens") or 1024),
-    }
-    if request.system_prompt.strip():
-        kwargs["system"] = request.system_prompt.strip()
-    if "temperature" in request.generation_config:
-        kwargs["temperature"] = request.generation_config["temperature"]
-    if "top_p" in request.generation_config:
-        kwargs["top_p"] = request.generation_config["top_p"]
+    http_client = httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=timeout,
+        transport=create_pinned_httpx_transport(error_prefix="LLM endpoint"),
+    )
+    client: AsyncAnthropic | None = None
     try:
+        client = AsyncAnthropic(
+            api_key=_credential_api_key(request.credentials),
+            base_url=request.endpoint_url or None,
+            timeout=timeout,
+            http_client=http_client,
+        )
+        kwargs: dict[str, Any] = {
+            "model": request.model_name,
+            "messages": [{"role": "user", "content": request.prompt}],
+            "max_tokens": int(request.generation_config.get("max_tokens") or 1024),
+        }
+        if request.system_prompt.strip():
+            kwargs["system"] = request.system_prompt.strip()
+        if "temperature" in request.generation_config:
+            kwargs["temperature"] = request.generation_config["temperature"]
+        if "top_p" in request.generation_config:
+            kwargs["top_p"] = request.generation_config["top_p"]
         response = await client.messages.create(**kwargs)
     finally:
-        await client.close()
+        if client is not None:
+            await client.close()
+        await http_client.aclose()
     content = "".join(
         block.text for block in response.content if getattr(block, "type", "") == "text"
     )

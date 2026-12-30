@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { ChatMessage } from "../src/types.ts";
-import { buildDisplayMessages, normalizeToolResultEvent } from "../src/utils/messages.ts";
+import {
+  buildDisplayMessages,
+  normalizeToolResultEvent,
+  slashTargetPresentation,
+} from "../src/utils/messages.ts";
 
 function message(kind: ChatMessage["kind"], payload: Record<string, unknown>): ChatMessage {
   return {
@@ -58,5 +62,27 @@ describe("buildDisplayMessages", () => {
     ]);
 
     assert.deepEqual(display.map((entry) => entry.kind), ["ask"]);
+  });
+
+  it("preserves delegate_agent child_conversation_id and formats subagent slash targets", () => {
+    const display = buildDisplayMessages([
+      message("tool_use", {
+        tool_call_id: "del1",
+        tool_name: "delegate_agent",
+        child_conversation_id: "child-conv-1",
+      }),
+      message("tool_result", {
+        tool_call_id: "del1",
+        tool_name: "delegate_agent",
+        result: { status: "completed", content: "done" },
+      }),
+    ]);
+
+    assert.equal(display.length, 1);
+    assert.equal(display[0].payload.child_conversation_id, "child-conv-1");
+    assert.deepEqual(
+      slashTargetPresentation({ kind: "subagent", asset_key: "orders", name: "订单专员" }),
+      { kind: "subagent", name: "订单专员", label: "子智能体" },
+    );
   });
 });

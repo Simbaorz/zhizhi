@@ -28,6 +28,8 @@ export interface NavigationItem {
   permission_code: string;
   permission_codes?: string[];
   super_only?: boolean;
+  group_key?: string;
+  group_label?: string;
 }
 
 export interface AdminTenantRole {

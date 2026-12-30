@@ -109,7 +109,10 @@ async def sync_scene_git(
             )
         }
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=503,
+            detail="Scene Git sync dispatcher is temporarily unavailable.",
+        ) from exc
 
 
 @router.get("/{scene_asset_key}/sync-jobs")

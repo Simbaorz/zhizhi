@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from zhizhi_admin_api.dependencies import (
     AdminAuthServiceDep,
@@ -46,6 +46,20 @@ class AdminProfileUpdateRequest(BaseModel):
     display_name: str | None = None
     phone: str | None = None
     email: str | None = None
+
+    @field_validator("display_name", "email")
+    @classmethod
+    def _validate_max_128(cls, value: str | None) -> str | None:
+        if value is not None and len(value) > 128:
+            raise ValueError("Field exceeds maximum length of 128 characters.")
+        return value
+
+    @field_validator("phone")
+    @classmethod
+    def _validate_phone_max_32(cls, value: str | None) -> str | None:
+        if value is not None and len(value) > 32:
+            raise ValueError("Phone exceeds maximum length of 32 characters.")
+        return value
 
 
 class AdminPasswordChangeRequest(BaseModel):

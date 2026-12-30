@@ -10,7 +10,7 @@ from typing import Any, cast
 import pytest
 from sqlalchemy import select
 
-from gewu_agent_runtime.adapters.mysql.models import ConversationCompactionRow
+from gewu_agent_runtime.adapters.mysql.schema.models import ConversationCompactionRow
 from gewu_agent_runtime.domain import Conversation, ConversationCompaction, StoredAttachment
 from gewu_agent_runtime.identity import PrincipalRef, PrincipalType
 from gewu_core import StorageEncryptionSettings
@@ -147,3 +147,32 @@ async def test_worker_runtime_shutdown_closes_all_loop_bound_resources() -> None
     await runtime_module._close_worker_runtime(cast(Any, runtime))
 
     assert closed == ["media", "db"]
+
+
+def test_worker_metrics_tracker_records_tasks_and_scheduled_jobs() -> None:
+    tracker = runtime_module.WorkerMetricsTracker()
+    tracker.configure(
+        consumer_instances=4,
+        cleanup_interval_seconds=3600,
+        scene_git_dispatch_interval_seconds=60,
+    )
+    tracker.record_task_started("task-1", "zhizhi.chat_media.cleanup")
+    mid = tracker.snapshot()
+    assert mid.consumer_instances == 4
+    assert mid.active_tasks == 1
+    cleanup_job = next(j for j in mid.scheduled_jobs if j.job_id == "cleanup-chat-media")
+    assert cleanup_job.last_status == "running"
+
+    tracker.record_task_finished("task-1", "zhizhi.chat_media.cleanup", state="SUCCESS")
+    tracker.record_task_started("task-2", "zhizhi.scene_git.dispatch_due_syncs")
+    tracker.record_task_finished("task-2", "zhizhi.scene_git.dispatch_due_syncs", state="FAILURE")
+
+    done = tracker.snapshot()
+    assert done.active_tasks == 0
+    assert done.handled_total == 1
+    assert done.failed_total == 1
+    jobs = {j.job_id: j for j in done.scheduled_jobs}
+    assert jobs["cleanup-chat-media"].last_status == "ok"
+    assert jobs["cleanup-chat-media"].run_count == 1
+    assert jobs["dispatch-due-scene-git-syncs"].last_status == "error"
+    assert jobs["dispatch-due-scene-git-syncs"].failure_count == 1

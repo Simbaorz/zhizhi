@@ -134,6 +134,11 @@ class AdminUserAdminService:
                 scope_tenant_id=command.tenant_id,
             )
         )
+        if not tenant_scope.scope_tenant_storage_key:
+            raise ApplicationError(
+                ApplicationErrorKind.NOT_FOUND,
+                "Tenant does not exist or is inactive.",
+            )
         _require_scoped_permission(session_user, "admins.create", tenant_scope)
         user = await self._user_repository.get_by_username(command.username)
         identity_action = "reused"
@@ -170,6 +175,11 @@ class AdminUserAdminService:
                 after_summary=_admin_user_audit_summary(created),
             )
         else:
+            if not session_user.is_super:
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT,
+                    "用户名已存在，如需复用跨租户账号请联系超级管理员。",
+                )
             if user.is_super:
                 raise ApplicationError(
                     ApplicationErrorKind.INVALID_INPUT,
@@ -419,6 +429,11 @@ async def build_new_admin_user(
             ApplicationErrorKind.INVALID_INPUT,
             "Username cannot exceed 64 characters.",
         )
+    if len(password) < 12 or len(password) > 256:
+        raise ApplicationError(
+            ApplicationErrorKind.INVALID_INPUT,
+            "Password length must be between 12 and 256 characters.",
+        )
     phone = normalize_phone(phone)
     email = normalize_email(email)
     if await user_repository.get_by_username(username) is not None:
@@ -517,11 +532,37 @@ async def update_tenant_admin_user(
                 }
             )
         )
+    if status == "active" and session_user.is_super:
+        current_identity = await user_repository.get_by_id(user_id)
+        if current_identity is not None and not current_identity.is_super and current_identity.status != "active":
+            atomic_update = getattr(user_repository, "update_identity_fields", None)
+            if callable(atomic_update):
+                reactivated = await atomic_update(
+                    user_id,
+                    status="active",
+                    updated_by_admin_user_id=actor_admin_user_id,
+                )
+            else:
+                reactivated = await user_repository.save(
+                    current_identity.model_copy(
+                        update={
+                            "status": "active",
+                            "updated_by_admin_user_id": actor_admin_user_id,
+                        }
+                    )
+                )
+            if reactivated is not None:
+                updated = reactivated.model_dump(mode="json", exclude={"password_hash"})
+    effective_status = (
+        "active"
+        if member.status == "active" and updated.get("status", "active") == "active"
+        else "inactive"
+    )
     return {
         **updated,
         "tenant_member_id": member.id,
         "tenant_id": member.tenant_id,
-        "tenant_admin_status": member.status,
+        "tenant_admin_status": effective_status,
         "scope_mode": str(member.scope_mode),
         "roles": _tenant_admin_roles(member),
         "scopes": [_tenant_admin_scope_payload(member, item) for item in member.scopes],
@@ -555,17 +596,30 @@ async def update_admin_user_identity(
         email=next_email,
         current_user_id=user.id,
     )
-    saved = await user_repository.save(
-        user.model_copy(
-            update={
-                "display_name": display_name if display_name is not None else user.display_name,
-                "phone": next_phone,
-                "email": next_email,
-                "updated_by_admin_user_id": actor_admin_user_id,
-            }
+    atomic_update = getattr(user_repository, "update_identity_fields", None)
+    if callable(atomic_update):
+        update_kwargs: dict[str, object] = {"updated_by_admin_user_id": actor_admin_user_id}
+        if display_name is not None:
+            update_kwargs["display_name"] = display_name
+        if phone is not None:
+            update_kwargs["phone"] = next_phone
+        if email is not None:
+            update_kwargs["email"] = next_email
+        saved = await atomic_update(user.id, **update_kwargs)
+        if saved is None:
+            raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "Admin user does not exist.")
+    else:
+        saved = await user_repository.save(
+            user.model_copy(
+                update={
+                    "display_name": display_name if display_name is not None else user.display_name,
+                    "phone": next_phone,
+                    "email": next_email,
+                    "updated_by_admin_user_id": actor_admin_user_id,
+                }
+            )
         )
-    )
-    return saved.model_dump(mode="json", exclude={"password_hash"})
+    return dict(saved.model_dump(mode="json", exclude={"password_hash"}))
 
 
 async def ensure_admin_password_reset_scope(
@@ -615,10 +669,26 @@ async def reset_admin_user_password(
             ApplicationErrorKind.BAD_REQUEST,
             "Super admin password can only be changed by itself.",
         )
+    if len(password) < 12 or len(password) > 256:
+        raise ApplicationError(
+            ApplicationErrorKind.INVALID_INPUT,
+            "Password length must be between 12 and 256 characters.",
+        )
+    new_hash = await identity_security.hash_password_async(password)
+    atomic_reset = getattr(user_repository, "reset_password_hash", None)
+    if callable(atomic_reset):
+        updated = await atomic_reset(
+            user.id,
+            password_hash=new_hash,
+            updated_by_admin_user_id=actor_admin_user_id,
+        )
+        if updated is None:
+            raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "Admin user does not exist.")
+        return
     await user_repository.save(
         user.model_copy(
             update={
-                "password_hash": await identity_security.hash_password_async(password),
+                "password_hash": new_hash,
                 "token_version": user.token_version + 1,
                 "updated_by_admin_user_id": actor_admin_user_id,
             }

@@ -11,12 +11,24 @@ from starlette.types import Receive, Scope, Send
 from gewu_core import StorageEncryptionSettings
 from gewu_core.config import SettingsModel, load_bootstrap_settings_as, load_settings
 from gewu_core.database import DatabaseRuntime
+from gewu_core.runtime_health import EventLoopLagMonitor, RuntimeReadinessSnapshot
 from zhizhi_data_mcp.server import create_server_app
 from zhizhi_platform import ZhizhiBootstrapSettings, ZhizhiDatabaseSettings
 from zhizhi_platform.data_source.query import DataQueryService
 from zhizhi_platform.data_source.repository import DataSourceRepository
 from zhizhi_platform.data_source.settings import DataMcpServerSettings
 from zhizhi_platform.iam.adapters.mysql import MysqlAdminOrgReadRepository
+from zhizhi_platform.runtime_monitor import (
+    HEARTBEAT_INTERVAL_SECONDS,
+    RuntimeInstanceMetrics,
+    RuntimeMonitorReporter,
+    collect_blocking_lanes,
+    collect_data_mcp_metrics,
+    collect_db_pool_metrics,
+    collect_event_loop_metrics,
+    collect_logging_queue_metrics,
+    collect_process_metrics,
+)
 
 
 class DataMcpBootstrapSettings(ZhizhiBootstrapSettings):
@@ -49,10 +61,38 @@ def create_app() -> Starlette:
         inner = create_server_app(
             repository, MysqlAdminOrgReadRepository(database.sessions), queries, settings.data_mcp
         )
+        lag_monitor = EventLoopLagMonitor()
+        lag_monitor.start()
+        reporter: RuntimeMonitorReporter | None = None
+
+        def _collect_metrics() -> RuntimeInstanceMetrics:
+            started_mono = reporter.started_monotonic if reporter is not None else 0.0
+            return RuntimeInstanceMetrics(
+                process=collect_process_metrics(started_mono),
+                event_loop=collect_event_loop_metrics(lag_monitor.snapshot()),
+                db_pool=collect_db_pool_metrics(database.engine, settings.db),
+                blocking_lanes=collect_blocking_lanes(include_filesystem=False),
+                logging_queue=collect_logging_queue_metrics(),
+                data_mcp=collect_data_mcp_metrics(queries),
+            )
+
+        reporter = RuntimeMonitorReporter(
+            database.sessions,
+            service_name="data-mcp",
+            metrics_provider=_collect_metrics,
+            readiness_provider=lambda: RuntimeReadinessSnapshot(ready=database.started),
+            db_engine=database.engine,
+            interval_seconds=HEARTBEAT_INTERVAL_SECONDS,
+        )
         try:
             async with inner.router.lifespan_context(inner):
-                yield None
+                await reporter.start()
+                try:
+                    yield None
+                finally:
+                    await reporter.stop()
         finally:
+            await lag_monitor.stop()
             await database.shutdown()
 
     app = Starlette(lifespan=lifespan)

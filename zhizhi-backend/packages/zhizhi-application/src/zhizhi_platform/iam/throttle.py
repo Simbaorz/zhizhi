@@ -27,14 +27,15 @@ class LoginThrottleDecision(BaseModel):
 class LoginThrottleBackend(Protocol):
     async def retry_after(
         self,
-        keys: tuple[str, str],
+        keys: tuple[str, ...],
         *,
         max_failures: int,
+        lockout_seconds: int = 60,
     ) -> int: ...
 
     async def register_failure(
         self,
-        keys: tuple[str, str],
+        keys: tuple[str, ...],
         *,
         max_failures: int,
         window_seconds: int,
@@ -56,10 +57,12 @@ class MemoryLoginThrottleBackend:
 
     async def retry_after(
         self,
-        keys: tuple[str, str],
+        keys: tuple[str, ...],
         *,
         max_failures: int,
+        lockout_seconds: int = 60,
     ) -> int:
+        del lockout_seconds
         now = time.monotonic()
         async with self._lock:
             self._evict(now)
@@ -72,7 +75,7 @@ class MemoryLoginThrottleBackend:
 
     async def register_failure(
         self,
-        keys: tuple[str, str],
+        keys: tuple[str, ...],
         *,
         max_failures: int,
         window_seconds: int,
@@ -99,7 +102,7 @@ class MemoryLoginThrottleBackend:
     def _evict(self, now: float) -> None:
         for key in [key for key, (_, expires_at) in self._counters.items() if expires_at <= now]:
             self._counters.pop(key, None)
-        while len(self._counters) >= self._max_keys:
+        while len(self._counters) > self._max_keys:
             self._counters.popitem(last=False)
 
 
@@ -123,9 +126,10 @@ class RedisLoginThrottleBackend:
 
     async def retry_after(
         self,
-        keys: tuple[str, str],
+        keys: tuple[str, ...],
         *,
         max_failures: int,
+        lockout_seconds: int = 60,
     ) -> int:
         values = await observe_redis(
             "login.retry_after.get",
@@ -142,11 +146,19 @@ class RedisLoginThrottleBackend:
             "login.retry_after.ttl",
             asyncio.gather(*(self._redis.ttl(key) for key in blocked)),
         )
-        return max((max(_int_value(ttl), 1) for ttl in ttls), default=1)
+        repair_ttl = max(int(lockout_seconds), 1)
+        repaired: list[int] = []
+        for key, ttl in zip(blocked, ttls, strict=True):
+            ttl_val = _int_value(ttl)
+            if ttl_val == -1:
+                await observe_redis("login.retry_after.repair", self._redis.expire(key, repair_ttl))
+                ttl_val = repair_ttl
+            repaired.append(max(ttl_val, 1))
+        return max(repaired, default=1)
 
     async def register_failure(
         self,
-        keys: tuple[str, str],
+        keys: tuple[str, ...],
         *,
         max_failures: int,
         window_seconds: int,
@@ -175,10 +187,25 @@ class RedisLoginThrottleBackend:
         window_seconds: int,
         lockout_seconds: int,
     ) -> None:
+        eval_fn = getattr(self._redis, "eval", None)
+        if callable(eval_fn):
+            script = (
+                "local count = redis.call('INCR', KEYS[1]) "
+                "local ttl = redis.call('TTL', KEYS[1]) "
+                "if count == 1 or ttl == -1 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1])) end "
+                "if count == tonumber(ARGV[2]) or (count > tonumber(ARGV[2]) and ttl == -1) then "
+                "redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3])) end "
+                "return count"
+            )
+            await observe_redis(
+                "login.failure.eval",
+                eval_fn(script, 1, key, window_seconds, max_failures, lockout_seconds),
+            )
+            return
         count = _int_value(await observe_redis("login.failure.incr", self._redis.incr(key)))
         if count == 1:
             await observe_redis("login.failure.expire", self._redis.expire(key, window_seconds))
-        if count >= max_failures:
+        if count == max_failures:
             await observe_redis("login.lockout.expire", self._redis.expire(key, lockout_seconds))
 
 
@@ -207,6 +234,20 @@ class LoginThrottle:
         retry_after = await self._backend.retry_after(
             self._keys(client_ip, username),
             max_failures=self._settings.max_failures,
+            lockout_seconds=self._settings.lockout_seconds,
+        )
+        return LoginThrottleDecision(
+            blocked=retry_after > 0,
+            retry_after_seconds=retry_after,
+        )
+
+    async def check_key(self, dimension: str, value: str) -> LoginThrottleDecision:
+        if not self._settings.enabled:
+            return LoginThrottleDecision()
+        retry_after = await self._backend.retry_after(
+            (self._key(dimension, value),),
+            max_failures=self._settings.max_failures,
+            lockout_seconds=self._settings.lockout_seconds,
         )
         return LoginThrottleDecision(
             blocked=retry_after > 0,
@@ -223,10 +264,25 @@ class LoginThrottle:
             lockout_seconds=self._settings.lockout_seconds,
         )
 
+    async def register_key_failure(self, dimension: str, value: str) -> None:
+        if not self._settings.enabled:
+            return
+        await self._backend.register_failure(
+            (self._key(dimension, value),),
+            max_failures=self._settings.max_failures,
+            window_seconds=self._settings.window_seconds,
+            lockout_seconds=self._settings.lockout_seconds,
+        )
+
     async def register_success(self, username: str) -> None:
         if not self._settings.enabled:
             return
         await self._backend.clear(self._key("username", canonical_stable_code(username)))
+
+    async def clear_key(self, dimension: str, value: str) -> None:
+        if not self._settings.enabled:
+            return
+        await self._backend.clear(self._key(dimension, value))
 
     def _keys(self, client_ip: str, username: str) -> tuple[str, str]:
         return (

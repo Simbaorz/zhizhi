@@ -61,6 +61,7 @@ class LLMConfigUpdateRequest(BaseModel):
     timeout_seconds: int | None = None
     generation_config: dict[str, Any] | None = None
     provider_config: dict[str, Any] | None = None
+    credentials: dict[str, Any] | None = None
 
 
 class LLMBindingCreateRequest(BaseModel):

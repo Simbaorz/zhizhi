@@ -15,8 +15,8 @@ const { tree, loading, errorMessage, selectedScope, expandedKeys } = storeToRefs
 <template>
   <AppPanel class="flex h-full flex-col overflow-hidden">
     <header class="border-b border-border-weak px-4 py-4">
-      <div class="text-sm font-semibold text-primary-text">可管理 Scope</div>
-      <div class="mt-1 text-xs text-secondary-text">选择当前要操作的触点 / 省 / 市。</div>
+      <div class="text-sm font-semibold text-primary-text">组织范围</div>
+      <div class="mt-1 text-xs text-secondary-text">选择当前要操作的租户或组织节点。</div>
     </header>
 
     <div class="app-scrollbar flex-1 overflow-y-auto px-3 py-3">

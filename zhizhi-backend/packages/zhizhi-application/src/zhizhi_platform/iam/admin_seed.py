@@ -223,6 +223,11 @@ async def initialize_installation(
             f"Super admin password must contain at least "
             f"{MIN_SUPER_ADMIN_PASSWORD_LENGTH} characters.",
         )
+    if len(password) > 256:
+        raise AdminSeedError(
+            400,
+            "Super admin password must contain at most 256 characters.",
+        )
     display_name = _required_value(
         bootstrap_input.display_name,
         "Super admin display name cannot be empty.",

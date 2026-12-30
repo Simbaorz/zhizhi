@@ -100,7 +100,14 @@ def validate_scene_asset_key(asset_key: str) -> None:
 
 def validate_scene_name(scene_name: str) -> str:
     normalized = scene_name.strip()
-    if not normalized or normalized in {".", ".."} or "/" in normalized or "\\" in normalized:
+    if (
+        not normalized
+        or len(normalized) > 255
+        or normalized in {".", ".."}
+        or "/" in normalized
+        or "\\" in normalized
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in normalized)
+    ):
         raise ApplicationError(
             ApplicationErrorKind.INVALID_INPUT,
             "Scene name must be a non-empty path-safe directory name.",
@@ -431,7 +438,8 @@ def normalize_skill_path(path: str, *, allow_root: bool) -> str:
 
 
 def require_skill_asset_child_path(path: str) -> None:
-    if len(PurePosixPath(path).parts) < 3:
+    normalized = normalize_skill_path(path, allow_root=True)
+    if len(PurePosixPath(normalized).parts) < 3:
         raise ApplicationError(
             ApplicationErrorKind.INVALID_INPUT,
             "Skill asset roots are managed by the Skill asset API.",

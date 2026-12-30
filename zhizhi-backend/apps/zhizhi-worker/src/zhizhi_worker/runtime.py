@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import threading
 from collections.abc import Coroutine
-from datetime import timedelta
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, SkipValidation
 from sqlalchemy.ext.asyncio import (
@@ -17,10 +19,7 @@ from sqlalchemy.ext.asyncio import (
 
 from gewu_agent_runtime import AttachmentCleanupService
 from gewu_agent_runtime.adapters.mysql import SqlAlchemyRuntimeStore
-from gewu_core import (
-    ConfiguredJsonSecretCipher,
-    WorkerAsyncLoop,
-)
+from gewu_core import ConfiguredJsonSecretCipher
 from gewu_core.apollo_config import load_settings_once
 from gewu_core.blocking import configure_blocking_task_runners
 from gewu_core.config import BootstrapSettings, load_bootstrap_settings_as, load_settings
@@ -31,6 +30,7 @@ from gewu_core.observability import (
     FilesystemScanRecorder,
     configure_filesystem_scan_recorder,
 )
+from gewu_core.runtime_health import EventLoopLagMonitor, RuntimeReadinessSnapshot
 from gewu_core.runtime_temp import (
     prepare_runtime_temp_subdirs,
     resolve_runtime_temp_root,
@@ -51,6 +51,18 @@ from zhizhi_platform.git import (
 )
 from zhizhi_platform.git.adapters.mysql import MysqlAdminGitRepository
 from zhizhi_platform.iam.adapters.mysql import MysqlAdminOrgReadRepository
+from zhizhi_platform.runtime_monitor import (
+    HEARTBEAT_INTERVAL_SECONDS,
+    RuntimeInstanceMetrics,
+    RuntimeMonitorReporter,
+    ScheduledJobMetrics,
+    WorkerMetrics,
+    collect_blocking_lanes,
+    collect_db_pool_metrics,
+    collect_event_loop_metrics,
+    collect_logging_queue_metrics,
+    collect_process_metrics,
+)
 from zhizhi_platform.scene import SceneGitWorkerService
 from zhizhi_platform.schema import ensure_schema
 from zhizhi_platform.security import validate_storage_secret
@@ -64,6 +76,7 @@ from zhizhi_platform.workspace.observability import (
     install_zhizhi_filesystem_metrics,
 )
 from zhizhi_worker.broker import celery_broker_url
+from zhizhi_worker.loop import WorkerAsyncLoop
 from zhizhi_worker.settings import (
     ZhizhiWorkerBootstrapSettings,
     ZhizhiWorkerSettings,
@@ -83,6 +96,154 @@ class ZhizhiWorkerRuntime(BaseModel):
     runtime_store: SkipValidation[SqlAlchemyRuntimeStore]
     attachment_cleanup: SkipValidation[AttachmentCleanupService]
     scene_git_sync_service: SkipValidation[SceneGitWorkerService | None] = None
+    lag_monitor: SkipValidation[EventLoopLagMonitor | None] = None
+    monitor_reporter: SkipValidation[RuntimeMonitorReporter | None] = None
+
+
+logger = logging.getLogger(__name__)
+
+_SCHEDULED_TASK_TO_JOB_ID: dict[str, str] = {
+    "zhizhi.chat_media.cleanup": "cleanup-chat-media",
+    "zhizhi.scene_git.dispatch_due_syncs": "dispatch-due-scene-git-syncs",
+}
+
+
+class _ScheduledJobState(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
+    job_id: str
+    task_name: str
+    interval_seconds: float | None = None
+    last_run_at: datetime | None = None
+    last_status: Literal["idle", "running", "ok", "error"] = "idle"
+    run_count: int = 0
+    failure_count: int = 0
+
+
+class WorkerMetricsTracker:
+    """Thread-safe tracker for Celery task execution and Beat scheduled jobs."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._consumer_instances = 1
+        self._active_task_ids: set[str] = set()
+        self._anon_active_tasks = 0
+        self._handled_total = 0
+        self._failed_total = 0
+        self._jobs: dict[str, _ScheduledJobState] = {}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._active_task_ids.clear()
+            self._anon_active_tasks = 0
+            self._handled_total = 0
+            self._failed_total = 0
+            for job in self._jobs.values():
+                job.last_run_at = None
+                job.last_status = "idle"
+                job.run_count = 0
+                job.failure_count = 0
+
+    def configure(
+        self,
+        *,
+        consumer_instances: int,
+        cleanup_interval_seconds: float,
+        scene_git_dispatch_interval_seconds: float,
+    ) -> None:
+        with self._lock:
+            self._consumer_instances = max(1, consumer_instances)
+            self._ensure_job(
+                "cleanup-chat-media",
+                "zhizhi.chat_media.cleanup",
+                cleanup_interval_seconds,
+            )
+            self._ensure_job(
+                "dispatch-due-scene-git-syncs",
+                "zhizhi.scene_git.dispatch_due_syncs",
+                scene_git_dispatch_interval_seconds,
+            )
+
+    def _ensure_job(
+        self, job_id: str, task_name: str, interval_seconds: float | None
+    ) -> _ScheduledJobState:
+        existing = self._jobs.get(job_id)
+        if existing is None:
+            existing = _ScheduledJobState(
+                job_id=job_id,
+                task_name=task_name,
+                interval_seconds=interval_seconds,
+            )
+            self._jobs[job_id] = existing
+        else:
+            existing.task_name = task_name
+            if interval_seconds is not None:
+                existing.interval_seconds = interval_seconds
+        return existing
+
+    def record_task_started(self, task_id: str | None, task_name: str | None) -> None:
+        with self._lock:
+            if task_id:
+                self._active_task_ids.add(task_id)
+            else:
+                self._anon_active_tasks += 1
+            if task_name and task_name in _SCHEDULED_TASK_TO_JOB_ID:
+                job_id = _SCHEDULED_TASK_TO_JOB_ID[task_name]
+                job = self._ensure_job(job_id, task_name, None)
+                job.last_run_at = utc_now()
+                job.last_status = "running"
+
+    def record_task_finished(
+        self,
+        task_id: str | None,
+        task_name: str | None,
+        *,
+        state: str | None,
+    ) -> None:
+        failed = (state or "").upper() in {"FAILURE", "REVOKED"}
+        with self._lock:
+            if task_id:
+                self._active_task_ids.discard(task_id)
+            elif self._anon_active_tasks > 0:
+                self._anon_active_tasks -= 1
+            if failed:
+                self._failed_total += 1
+            else:
+                self._handled_total += 1
+            if task_name and task_name in _SCHEDULED_TASK_TO_JOB_ID:
+                job_id = _SCHEDULED_TASK_TO_JOB_ID[task_name]
+                job = self._ensure_job(job_id, task_name, None)
+                job.last_run_at = utc_now()
+                job.run_count += 1
+                if failed:
+                    job.failure_count += 1
+                    job.last_status = "error"
+                else:
+                    job.last_status = "ok"
+
+    def snapshot(self) -> WorkerMetrics:
+        with self._lock:
+            jobs = [
+                ScheduledJobMetrics(
+                    job_id=job.job_id,
+                    task_name=job.task_name,
+                    interval_seconds=job.interval_seconds,
+                    last_run_at=job.last_run_at,
+                    last_status=job.last_status,
+                    run_count=job.run_count,
+                    failure_count=job.failure_count,
+                )
+                for job in (self._jobs[k] for k in sorted(self._jobs))
+            ]
+            return WorkerMetrics(
+                consumer_instances=self._consumer_instances,
+                connected_consumers=self._consumer_instances,
+                active_tasks=len(self._active_task_ids) + self._anon_active_tasks,
+                handled_total=self._handled_total,
+                failed_total=self._failed_total,
+                dead_letter_total=0,
+                scheduled_jobs=jobs,
+            )
 
 
 _runtime: ZhizhiWorkerRuntime | None = None
@@ -91,7 +252,22 @@ _prepared_bootstrap: BootstrapSettings | None = None
 _prepared_settings: ZhizhiWorkerSettings | None = None
 _previous_filesystem_scan_recorder: FilesystemScanRecorder | None = None
 _worker_async_loop = WorkerAsyncLoop(thread_name="zhizhi-worker-asyncio")
+_worker_metrics = WorkerMetricsTracker()
 _SCENE_GIT_STALE_GRACE_SECONDS = 60
+
+
+def record_worker_task_started(task_id: str | None, task_name: str | None) -> None:
+    _worker_metrics.record_task_started(task_id, task_name)
+
+
+def record_worker_task_finished(
+    task_id: str | None, task_name: str | None, *, state: str | None
+) -> None:
+    _worker_metrics.record_task_finished(task_id, task_name, state=state)
+
+
+def get_worker_metrics_tracker() -> WorkerMetricsTracker:
+    return _worker_metrics
 
 
 def prepare_worker_settings(
@@ -129,19 +305,44 @@ def run_worker_coroutine[T](coroutine: Coroutine[Any, Any, T]) -> T:
     return _worker_async_loop.run(coroutine)
 
 
+_warmup_shutdown = threading.Event()
+
+
+def _warmup_worker_runtime_background() -> None:
+    """Initialize worker runtime eagerly so idle workers report monitor heartbeats."""
+    if _warmup_shutdown.is_set():
+        return
+    try:
+        _worker_async_loop.run(get_worker_runtime())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Worker runtime eager warmup failed; will retry on first task error_type=%s",
+            type(exc).__name__,
+        )
+
+
 def prepare_worker_process_runtime() -> None:
     """Discard event-loop and resource state inherited after a process fork."""
 
     global _runtime, _runtime_lock, _previous_filesystem_scan_recorder
+    _warmup_shutdown.clear()
     _worker_async_loop.reset_after_fork()
+    _worker_metrics.reset()
     _runtime = None
     _runtime_lock = None
     _previous_filesystem_scan_recorder = None
+    if _prepared_settings is not None and _prepared_settings.db.enabled:
+        threading.Thread(
+            target=_warmup_worker_runtime_background,
+            name="zhizhi-worker-warmup",
+            daemon=True,
+        ).start()
 
 
 def shutdown_worker_process_runtime() -> None:
     """Close async resources on their owning loop before the worker exits."""
 
+    _warmup_shutdown.set()
     try:
         if _worker_async_loop.is_running:
             _worker_async_loop.run(_shutdown_worker_runtime())
@@ -159,6 +360,8 @@ async def get_worker_runtime() -> ZhizhiWorkerRuntime:
     if _runtime_lock is None:
         _runtime_lock = asyncio.Lock()
     async with _runtime_lock:
+        if _warmup_shutdown.is_set():
+            raise RuntimeError("Worker runtime is shutting down.")
         if _runtime is None:
             bootstrap = _prepared_bootstrap or load_bootstrap_settings_as(
                 ZhizhiWorkerBootstrapSettings
@@ -177,7 +380,11 @@ async def get_worker_runtime() -> ZhizhiWorkerRuntime:
                         bootstrap,
                         required_paths=("redis.connection",),
                     )
-            _runtime = await _build_worker_runtime(bootstrap, settings)
+            built = await _build_worker_runtime(bootstrap, settings)
+            if _warmup_shutdown.is_set():
+                await _close_worker_runtime(built)
+                raise RuntimeError("Worker runtime shut down during initialization.")
+            _runtime = built
         return _runtime
 
 
@@ -211,6 +418,8 @@ async def _build_worker_runtime(
     )
     engine: AsyncEngine | None = None
     media_store: ZhizhiChatMediaStore | None = None
+    lag_monitor: EventLoopLagMonitor | None = None
+    monitor_reporter: RuntimeMonitorReporter | None = None
     try:
         engine = create_async_engine(
             db_url,
@@ -265,6 +474,41 @@ async def _build_worker_runtime(
                 setting_name="storage_encryption.key",
             ),
         )
+        # Each prefork child reports its own heartbeat; report 1 consumer per worker process
+        # so multi-process aggregation sums to worker_concurrency rather than N^2.
+        _worker_metrics.configure(
+            consumer_instances=1,
+            cleanup_interval_seconds=settings.media.cleanup_interval_seconds,
+            scene_git_dispatch_interval_seconds=(
+                settings.celery.scene_git_dispatch_interval_seconds
+            ),
+        )
+        lag_monitor = EventLoopLagMonitor()
+        lag_monitor.start()
+        reporter_ref: list[RuntimeMonitorReporter] = []
+
+        def _collect_worker_metrics() -> RuntimeInstanceMetrics:
+            started_mono = reporter_ref[0].started_monotonic if reporter_ref else 0.0
+            return RuntimeInstanceMetrics(
+                process=collect_process_metrics(started_mono),
+                event_loop=collect_event_loop_metrics(lag_monitor.snapshot()),
+                db_pool=collect_db_pool_metrics(engine, settings.db),
+                blocking_lanes=collect_blocking_lanes(include_filesystem=True),
+                logging_queue=collect_logging_queue_metrics(),
+                worker=_worker_metrics.snapshot(),
+            )
+
+        monitor_reporter = RuntimeMonitorReporter(
+            sessions,
+            service_name="worker",
+            metrics_provider=_collect_worker_metrics,
+            readiness_provider=lambda: RuntimeReadinessSnapshot(ready=True),
+            db_engine=engine,
+            interval_seconds=HEARTBEAT_INTERVAL_SECONDS,
+        )
+        reporter_ref.append(monitor_reporter)
+        await monitor_reporter.start()
+
         runtime = ZhizhiWorkerRuntime(
             bootstrap=bootstrap,
             settings=settings,
@@ -278,11 +522,17 @@ async def _build_worker_runtime(
                 pending_ttl_hours=settings.media.pending_attachment_ttl_hours,
             ),
             scene_git_sync_service=scene_git_sync_service,
+            lag_monitor=lag_monitor,
+            monitor_reporter=monitor_reporter,
         )
         global _previous_filesystem_scan_recorder
         _previous_filesystem_scan_recorder = install_zhizhi_filesystem_metrics()
         return runtime
     except BaseException:
+        if monitor_reporter is not None:
+            await monitor_reporter.stop()
+        if lag_monitor is not None:
+            await lag_monitor.stop()
         if media_store is not None:
             await media_store.close()
         if engine is not None:
@@ -295,11 +545,20 @@ async def _shutdown_worker_runtime() -> None:
     """Release every process-owned resource in reverse construction order."""
 
     global _runtime, _runtime_lock, _previous_filesystem_scan_recorder
-    runtime = _runtime
-    _runtime = None
-    _runtime_lock = None
-    previous_recorder = _previous_filesystem_scan_recorder
-    _previous_filesystem_scan_recorder = None
+    lock = _runtime_lock
+    if lock is not None:
+        async with lock:
+            runtime = _runtime
+            _runtime = None
+            previous_recorder = _previous_filesystem_scan_recorder
+            _previous_filesystem_scan_recorder = None
+        _runtime_lock = None
+    else:
+        runtime = _runtime
+        _runtime = None
+        _runtime_lock = None
+        previous_recorder = _previous_filesystem_scan_recorder
+        _previous_filesystem_scan_recorder = None
     if previous_recorder is not None:
         configure_filesystem_scan_recorder(previous_recorder)
     if runtime is not None:
@@ -307,6 +566,12 @@ async def _shutdown_worker_runtime() -> None:
 
 
 async def _close_worker_runtime(runtime: ZhizhiWorkerRuntime) -> None:
+    monitor_reporter = getattr(runtime, "monitor_reporter", None)
+    if monitor_reporter is not None:
+        await monitor_reporter.stop()
+    lag_monitor = getattr(runtime, "lag_monitor", None)
+    if lag_monitor is not None:
+        await lag_monitor.stop()
     try:
         await runtime.media_store.close()
     finally:

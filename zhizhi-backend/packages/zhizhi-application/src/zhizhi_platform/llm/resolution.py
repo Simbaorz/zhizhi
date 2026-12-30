@@ -84,6 +84,21 @@ class ZhizhiModelBindingResolver:
             return resolved
         return None
 
+    async def resolve_by_id(
+        self, actor_scope: AccessScope, model_config_id: str
+    ) -> ZhizhiResolvedModel | None:
+        """Build a runtime model directly for one explicitly selected & authorized model ID."""
+        if not model_config_id.strip():
+            return None
+        synthetic = ZhizhiModelBindingRecord(
+            binding_id=f"direct:{model_config_id}",
+            tenant_id=actor_scope.tenant_id,
+            scope_type=actor_scope.scope_type.value,
+            organization_unit_id=actor_scope.organization_unit_id,
+            model_config_id=model_config_id.strip(),
+        )
+        return await self._capabilities.create(synthetic)
+
     @staticmethod
     def _candidate_scopes(actor_scope: AccessScope) -> list[tuple[str, str]]:
         candidates = [

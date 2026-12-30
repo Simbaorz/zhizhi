@@ -58,6 +58,10 @@ class LLMAdminRepository(Protocol):
         status: str,
         message: str,
         tested_at: datetime,
+        expected_provider: str | None = None,
+        expected_model_name: str | None = None,
+        expected_endpoint_url: str | None = None,
+        expected_credentials_ciphertext: str | None = None,
     ) -> ManagedLLMConfig | None: ...
 
     async def list_bindings_page(

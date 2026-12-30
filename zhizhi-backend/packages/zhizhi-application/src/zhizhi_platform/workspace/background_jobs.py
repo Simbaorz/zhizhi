@@ -85,6 +85,7 @@ class BackgroundJobRepository(Protocol):
         *,
         message: str,
         error: str,
+        allowed_statuses: tuple[str, ...] | None = None,
     ) -> BackgroundJob | None: ...
 
     async def fail_stale_running_jobs(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from datetime import timezone as fixed_timezone
 from pathlib import PurePosixPath
@@ -50,6 +51,7 @@ from zhizhi_platform.workspace.policy import (
     validate_scene_name,
 )
 
+logger = logging.getLogger(__name__)
 SCENE_GIT_SOURCE = "git"
 SCENE_GIT_JOB_TYPE = "scene_git_sync"
 SCENE_JOB_TARGET_TYPE = "scene"
@@ -348,7 +350,7 @@ class SceneGitAdminService:
         )
         ensure_git_scene(asset)
         await self._require_config(asset)
-        job, _created = await self._job_repository.create_or_get_active_job(
+        job, created = await self._job_repository.create_or_get_active_job(
             BackgroundJob(
                 job_id=f"job_{new_uuid4_id()}",
                 job_type=SCENE_GIT_JOB_TYPE,
@@ -367,19 +369,36 @@ class SceneGitAdminService:
                 created_by_actor=AuditActor.admin_user(session_user.user.id),
             )
         )
-        if job.status == "queued" and not job.celery_task_id:
+        if created and job.status == "queued" and not job.celery_task_id:
             try:
                 task_id = await self._dispatcher.enqueue(job.job_id)
                 if not task_id:
                     raise RuntimeError("Scene Git dispatcher returned an empty task id.")
-                await self._job_repository.set_celery_task_id(job.job_id, task_id)
-            except Exception as exc:
+            except BaseException as exc:
+                logger.error(
+                    "Unable to enqueue manual Scene Git sync job job_id=%s exception_type=%s",
+                    job.job_id,
+                    type(exc).__name__,
+                )
                 await self._job_repository.mark_failed(
                     job.job_id,
                     message="Sync job dispatch failed.",
-                    error=str(exc),
+                    error="Sync job dispatch failed.",
+                    allowed_statuses=("queued",),
                 )
+                if isinstance(exc, Exception):
+                    raise RuntimeError(
+                        "Scene Git sync dispatcher is temporarily unavailable."
+                    ) from exc
                 raise
+            try:
+                await self._job_repository.set_celery_task_id(job.job_id, task_id)
+            except Exception as exc:
+                logger.error(
+                    "Manual Scene Git sync job enqueued but failed to persist celery_task_id job_id=%s exception_type=%s",
+                    job.job_id,
+                    type(exc).__name__,
+                )
         return await self.get_job(session_user, job.job_id)
 
     async def get_job(
@@ -427,18 +446,25 @@ class SceneGitAdminService:
         """Delete the Git configuration after the owning shared Scene is removed."""
 
         ensure_admin_permission(session_user, "scenes.edit")
-        asset = await self._require_scene(
-            session_user,
+        _, asset_scope = await tenant_storage_and_asset_scope(
             scope,
-            scene_asset_key,
+            session_user,
+            self._org_repository,
             permission_code="scenes.edit",
         )
-        ensure_git_scene(asset)
+        asset = await self._asset_repository.get_scene(
+            tenant_id=asset_scope.tenant_id,
+            scope_type=asset_scope.scope_type,
+            owner_user_id=asset_scope.owner_user_id,
+            asset_key=scene_asset_key,
+        )
+        if asset is not None:
+            ensure_git_scene(asset)
         await self._scene_git_repository.delete_config(
-            tenant_id=asset.tenant_id,
-            scope_type=asset.scope_type,
-            owner_user_id=asset.owner_user_id,
-            scene_asset_key=asset.asset_key,
+            tenant_id=asset_scope.tenant_id,
+            scope_type=asset_scope.scope_type,
+            owner_user_id=asset_scope.owner_user_id,
+            scene_asset_key=scene_asset_key,
         )
 
     async def _require_scene(
@@ -560,10 +586,15 @@ def ensure_git_scene(asset: WorkspaceSceneAsset) -> None:
 
 
 def normalize_optional_relative_path(path: str) -> str:
+    if any(ch in path for ch in ("\x00", "\r", "\n")):
+        raise ApplicationError(ApplicationErrorKind.INVALID_INPUT, "Git subdir is invalid.")
     normalized = str(PurePosixPath(path.replace("\\", "/").strip().strip("/")))
     if normalized in {"", "."}:
         return ""
-    if any(part in {"", ".", ".."} for part in PurePosixPath(normalized).parts):
+    if any(
+        part in {"", ".", ".."} or part.strip().lower() == ".git"
+        for part in PurePosixPath(normalized).parts
+    ):
         raise ApplicationError(ApplicationErrorKind.INVALID_INPUT, "Git subdir is invalid.")
     return normalized
 

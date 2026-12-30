@@ -55,6 +55,30 @@ describe("fetchJson", () => {
     );
   });
 
+  it("formats FastAPI 422 validation error arrays into readable messages", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: [
+              { loc: ["body", "prompt"], msg: "Field required" },
+              { loc: ["body", "context", "variables"], msg: "Value error, 未知变量：foo" },
+            ],
+          }),
+          {
+            status: 422,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      ),
+    );
+
+    await expect(fetchJson("/api/admin/prompts/preview", { method: "POST" })).rejects.toEqual(
+      new ApiError(422, "prompt: Field required；context.variables: 未知变量：foo"),
+    );
+  });
+
   it("uses a Chinese message when the login token is invalid", async () => {
     vi.stubGlobal(
       "fetch",

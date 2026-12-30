@@ -166,11 +166,13 @@ class MysqlBackgroundJobRepository:
         *,
         message: str,
         error: str,
+        allowed_statuses: tuple[str, ...] | None = None,
     ) -> BackgroundJob | None:
         now = db_now()
+        statuses = allowed_statuses if allowed_statuses is not None else ACTIVE_JOB_STATUSES
         return await self._transition(
             job_id,
-            conditions=(BackgroundJobModel.status.in_(ACTIVE_JOB_STATUSES),),
+            conditions=(BackgroundJobModel.status.in_(statuses),),
             values={
                 "status": "failed",
                 "active_key": None,
@@ -198,10 +200,11 @@ class MysqlBackgroundJobRepository:
                     update(BackgroundJobModel)
                     .where(
                         BackgroundJobModel.job_type == job_type,
-                        BackgroundJobModel.status == "running",
+                        BackgroundJobModel.status.in_(ACTIVE_JOB_STATUSES),
                         func.coalesce(
                             BackgroundJobModel.started_at,
                             BackgroundJobModel.update_time,
+                            BackgroundJobModel.create_time,
                         )
                         <= stale_before,
                     )

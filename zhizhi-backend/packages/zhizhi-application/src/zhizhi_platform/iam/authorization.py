@@ -92,7 +92,7 @@ def permission_view_scopes(
     scopes: dict[tuple[str, str, str], AdminScopeRef] = {}
     for member in session_user.active_tenant_members():
         if not any(
-            permission.permission_code == permission_code
+            permission.permission_code == permission_code and permission.status == "active"
             for role in member.active_roles
             for permission in role.permissions
         ):

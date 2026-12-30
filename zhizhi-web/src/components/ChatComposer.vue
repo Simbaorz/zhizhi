@@ -86,7 +86,8 @@ const placeholder = computed(() => {
   if (props.disabled) return "智能体执行中，暂无法输入信息…";
   if (selectedTarget.value?.kind === "skill") return "输入技能参数";
   if (selectedTarget.value?.kind === "scene") return "输入当前场景下的问题";
-  return "输入消息，输入 / 选择技能或场景";
+  if (selectedTarget.value?.kind === "subagent") return "输入交给子智能体的任务";
+  return "输入消息，输入 / 选择技能、场景或子智能体";
 });
 const canSend = computed(
   () =>
@@ -273,7 +274,7 @@ onBeforeUnmount(clearImages);
   <div class="composer-wrap">
     <el-card v-if="showSlashPanel" class="slash-panel" shadow="never">
       <div class="slash-panel-heading">
-        <span>选择技能或场景</span>
+        <span>选择技能、场景或子智能体</span>
         <small>{{ visibleTargets.length }} 项</small>
       </div>
       <button
@@ -286,11 +287,11 @@ onBeforeUnmount(clearImages);
         <el-icon><Tickets v-if="target.kind === 'skill'" /><CollectionTag v-else /></el-icon>
         <span>
           <strong>/{{ target.name }}</strong>
-          <small>{{ target.description || (target.kind === "skill" ? "技能" : "场景") }}</small>
+          <small>{{ target.description || (target.kind === "skill" ? "技能" : target.kind === "subagent" ? "子智能体" : "场景") }}</small>
         </span>
-        <em>{{ target.kind === "skill" ? "技能" : "场景" }}</em>
+        <em>{{ target.kind === "skill" ? "技能" : target.kind === "subagent" ? "子智能体" : "场景" }}</em>
       </button>
-      <el-empty v-if="!visibleTargets.length" description="没有匹配的技能或场景" :image-size="48" />
+      <el-empty v-if="!visibleTargets.length" description="没有匹配的候选项" :image-size="48" />
     </el-card>
 
     <el-dialog

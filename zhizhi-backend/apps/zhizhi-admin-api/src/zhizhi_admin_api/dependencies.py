@@ -286,3 +286,8 @@ def _unauthorized() -> HTTPException:
 
 
 AdminSessionDep = Annotated[AdminSessionUser, Depends(get_current_admin_session)]
+
+
+def require_super_admin(user: AdminSessionDep) -> None:
+    if not user.is_super:
+        raise HTTPException(status_code=403, detail="仅超级管理员可执行该操作。")

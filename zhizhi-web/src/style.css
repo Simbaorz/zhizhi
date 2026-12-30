@@ -1,25 +1,28 @@
 :root {
-  --el-color-primary: #5b5bd6;
-  --el-color-primary-rgb: 15, 118, 110;
-  --el-color-primary-light-3: #7777e8;
-  --el-color-primary-light-5: #9f8ff0;
-  --el-color-primary-light-7: #c4b5fd;
-  --el-color-primary-light-8: #ddd6fe;
-  --el-color-primary-light-9: #f3f0ff;
-  --el-color-primary-dark-2: #3730a3;
-  --bg-canvas: #f5f6fa;
-  --bg-panel: #faf9ff;
-  --border-weak: #ddddea;
-  --border-strong: #b9b8cf;
-  --text-primary: #24213e;
-  --text-secondary: #65647b;
-  --text-tertiary: #8b8aa0;
-  --accent: #5b5bd6;
-  --accent-strong: #4338ca;
-  --danger: #c2413a;
-  --danger-soft: #f8e4e4;
-  --warning: #b57c12;
-  --warning-soft: #fff3dc;
+  --el-color-primary: #4f5bd5;
+  --el-color-primary-rgb: 79, 91, 213;
+  --el-color-primary-light-3: #7680e2;
+  --el-color-primary-light-5: #9ba3ec;
+  --el-color-primary-light-7: #c5cbf5;
+  --el-color-primary-light-8: #dce0fa;
+  --el-color-primary-light-9: #eef0fd;
+  --el-color-primary-dark-2: #3f4bc4;
+  --bg-canvas: #f5f7fb;
+  --bg-panel: #f9fafd;
+  --border-weak: #e2e7f1;
+  --border-strong: #c5cedf;
+  --text-primary: #1d2433;
+  --text-secondary: #5b667d;
+  --text-tertiary: #8b96ab;
+  --accent: #4f5bd5;
+  --accent-strong: #3f4bc4;
+  --accent-soft: #eef0fd;
+  --jade: #16a37a;
+  --jade-soft: #ecfdf5;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --warning: #d97706;
+  --warning-soft: #fffbeb;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
     "Microsoft YaHei", "Segoe UI Variable Text", "Helvetica Neue", Arial, sans-serif;
   --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
@@ -603,6 +606,14 @@ select {
 
 .memory-compaction-status.completed {
   color: var(--accent);
+}
+
+.memory-compaction-status.failed {
+  color: var(--danger);
+}
+
+.memory-compaction-status.cancelled {
+  color: var(--warning);
 }
 
 .system-message-card {

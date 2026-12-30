@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Sequence
+from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from gewu_core import ApplicationError, ApplicationErrorKind, utc_now
 from gewu_core.blocking import run_external_task
+from zhizhi_platform.git.client import _redact_sensitive_git_output
 from zhizhi_platform.git.models import ManagedGitEntitlement, ManagedGitRepository
 from zhizhi_platform.git.ports import (
     AdminGitRepository,
@@ -22,7 +25,6 @@ from zhizhi_platform.iam import (
     ensure_admin_permission,
     ensure_admin_scoped_permission,
     ensure_super_admin,
-    has_admin_scoped_permission,
 )
 
 ACTIVE_STATUS = "active"
@@ -143,6 +145,17 @@ class ZhizhiGitAdminService:
     ) -> dict[str, object]:
         ensure_super_admin(session_user)
         current = await self._require_repository(repository_id)
+        next_repo_url = (
+            self._client.validate_url(repo_url) if repo_url is not None else current.repo_url
+        )
+        if (
+            current.credential_status == CONFIGURED_CREDENTIAL_STATUS
+            and _url_origin(next_repo_url) != _url_origin(current.repo_url)
+        ):
+            raise ApplicationError(
+                ApplicationErrorKind.INVALID_INPUT,
+                "修改仓库地址（协议/域名/端口）前请先清空或重新配置凭据。",
+            )
         saved = await self._repository.save_repository(
             current.model_copy(
                 update={
@@ -151,11 +164,7 @@ class ZhizhiGitAdminService:
                         if display_name is not None and display_name.strip()
                         else current.display_name
                     ),
-                    "repo_url": (
-                        self._client.validate_url(repo_url)
-                        if repo_url is not None
-                        else current.repo_url
-                    ),
+                    "repo_url": next_repo_url,
                     "default_branch": (
                         default_branch.strip()
                         if default_branch is not None
@@ -241,15 +250,57 @@ class ZhizhiGitAdminService:
         except Exception as exc:  # noqa: BLE001
             message = _safe_test_error(exc, credential_values)
             test_status = "failed"
-        saved = await self._repository.save_repository(
-            current.model_copy(
-                update={
-                    "last_test_status": test_status,
-                    "last_test_message": message,
-                    "last_test_time": utc_now(),
-                }
-            )
-        )
+        tested_at = utc_now()
+        updater = getattr(self._repository, "update_repository_test_result", None)
+        if callable(updater):
+            try:
+                saved = await updater(
+                    repository_id,
+                    status=test_status,
+                    message=message,
+                    tested_at=tested_at,
+                    expected_repo_url=current.repo_url,
+                    expected_credential_ciphertext=current.credential_ciphertext,
+                )
+            except TypeError:
+                latest = await self._repository.get_repository(repository_id)
+                if latest is None:
+                    raise ApplicationError(
+                        ApplicationErrorKind.NOT_FOUND, "Git 仓库资源不存在。"
+                    ) from None
+                if (
+                    latest.repo_url == current.repo_url
+                    and latest.credential_ciphertext == current.credential_ciphertext
+                ):
+                    saved = await updater(
+                        repository_id,
+                        status=test_status,
+                        message=message,
+                        tested_at=tested_at,
+                    )
+                else:
+                    saved = latest
+            if saved is None:
+                raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "Git 仓库资源不存在。")
+        else:
+            latest = await self._repository.get_repository(repository_id)
+            if latest is None:
+                raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "Git 仓库资源不存在。")
+            if (
+                latest.repo_url == current.repo_url
+                and latest.credential_ciphertext == current.credential_ciphertext
+            ):
+                saved = await self._repository.save_repository(
+                    latest.model_copy(
+                        update={
+                            "last_test_status": test_status,
+                            "last_test_message": message,
+                            "last_test_time": tested_at,
+                        }
+                    )
+                )
+            else:
+                saved = latest
         return {
             "ok": test_status == "succeeded",
             "message": message,
@@ -280,11 +331,7 @@ class ZhizhiGitAdminService:
             tuple(row.git_repository_id for row in page_result.items)
         )
         assignable: Sequence[ManagedGitRepository] = ()
-        if has_admin_scoped_permission(
-            session_user,
-            "scene_git.entitlements.edit",
-            scope,
-        ):
+        if session_user.is_super:
             assignable = await self._repository.list_assignable_repositories(
                 tenant_id,
                 limit=self._max_catalog_entries + 1,
@@ -312,12 +359,7 @@ class ZhizhiGitAdminService:
         git_repository_ids: list[str],
         status: str,
     ) -> list[dict[str, object]]:
-        ensure_admin_permission(session_user, "scene_git.entitlements.edit")
-        ensure_admin_scoped_permission(
-            session_user,
-            "scene_git.entitlements.edit",
-            _tenant_scope(tenant_id),
-        )
+        ensure_super_admin(session_user)
         if scope_type != TENANT_SCOPE or organization_unit_id.strip():
             raise ApplicationError(
                 ApplicationErrorKind.INVALID_INPUT,
@@ -382,13 +424,8 @@ class ZhizhiGitAdminService:
         *,
         status: str,
     ) -> dict[str, object]:
-        ensure_admin_permission(session_user, "scene_git.entitlements.edit")
+        ensure_super_admin(session_user)
         current = await self._require_entitlement(entitlement_id)
-        ensure_admin_scoped_permission(
-            session_user,
-            "scene_git.entitlements.edit",
-            _tenant_scope(current.tenant_id),
-        )
         next_status = _status(status)
         resource = await self._require_repository(current.git_repository_id)
         if next_status == ACTIVE_STATUS and resource.status != ACTIVE_STATUS:
@@ -415,13 +452,8 @@ class ZhizhiGitAdminService:
         session_user: AdminSessionUser,
         entitlement_id: str,
     ) -> dict[str, object]:
-        ensure_admin_permission(session_user, "scene_git.entitlements.edit")
-        current = await self._require_entitlement(entitlement_id)
-        ensure_admin_scoped_permission(
-            session_user,
-            "scene_git.entitlements.edit",
-            _tenant_scope(current.tenant_id),
-        )
+        ensure_super_admin(session_user)
+        await self._require_entitlement(entitlement_id)
         if await self._repository.entitlement_in_use(entitlement_id):
             raise ApplicationError(
                 ApplicationErrorKind.CONFLICT,
@@ -510,17 +542,33 @@ def _project_complete_catalog(
     return [_scoped_repository(row) for row in rows]
 
 
+def _url_origin(url: str) -> tuple[str, str, int]:
+    parts = urlsplit(url)
+    default_port = 80 if parts.scheme.lower() == "http" else 443
+    return (parts.scheme.lower(), (parts.hostname or "").lower(), parts.port or default_port)
+
+
 def _safe_test_error(exc: Exception, credential_values: dict[str, object]) -> str:
     message = (
         exc.detail
         if isinstance(exc, ApplicationError)
         else f"Git 仓库连接失败（{exc.__class__.__name__}）。"
     )
+    username = str(credential_values.get("username") or "")
+    password = str(credential_values.get("password") or "")
+    candidates: list[str] = []
+    if username or password:
+        candidates.append(base64.b64encode(f"{username}:{password}".encode()).decode("ascii"))
     for value in credential_values.values():
         secret = str(value or "")
         if secret:
-            message = message.replace(secret, "***")
-    return message[:512]
+            candidates.append(secret)
+            escaped = quote(secret, safe="")
+            if escaped and escaped != secret:
+                candidates.append(escaped)
+    for secret in sorted(set(candidates), key=len, reverse=True):
+        message = message.replace(secret, "***")
+    return _redact_sensitive_git_output(message)[:512]
 
 
 def _required(value: str, message: str) -> str:

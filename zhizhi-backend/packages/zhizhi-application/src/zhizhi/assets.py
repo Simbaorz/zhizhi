@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
 from gewu_core.database import TimezoneAwareDateTime, db_now
+from gewu_core.errors import ApplicationError, ApplicationErrorKind
 from gewu_core.ids import new_entity_id
 from zhizhi.scope import AgentScope
 from zhizhi_platform.audit import AuditActor
@@ -214,6 +215,11 @@ class MysqlSharedAssetRepository:
                 if row is None:
                     row = SharedAssetModel(asset_key=asset.asset_key)
                     session.add(row)
+                elif row.tenant_id != asset.tenant_id:
+                    raise ApplicationError(
+                        ApplicationErrorKind.CONFLICT,
+                        "Asset key belongs to a different tenant.",
+                    )
                 _apply(row, asset)
             await session.refresh(row)
         return _asset(row)

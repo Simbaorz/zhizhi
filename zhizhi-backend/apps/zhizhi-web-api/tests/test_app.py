@@ -66,13 +66,21 @@ def test_agent_api_exposes_only_embedded_workbench_surface() -> None:
     assert "/api/agent/chat/stream" in paths
     assert "/api/agent/chat/ask-answer" in paths
     assert "/api/agent/capabilities" in paths
+    assert "/api/agent/agents" in paths
+    assert "/api/agent/conversations" in paths
+    assert "/api/agent/conversations/{conversation_id}" in paths
     assert "/api/agent/chat/attachments" in paths
     assert "/api/agent/chat/attachments/{attachment_id}" in paths
     assert "/api/agent/conversations/{conversation_id}/messages" in paths
+    assert (
+        "/api/agent/conversations/{conversation_id}/subagents/{child_conversation_id}/messages"
+        in paths
+    )
     assert "/api/agent/conversations/{conversation_id}/pending-ask" in paths
     assert "/api/agent/conversations/{conversation_id}/interrupt" in paths
+    assert "/api/agent/feedback/options" in paths
+    assert "/api/agent/conversations/{conversation_id}/feedback" in paths
     assert not any("login" in path or "workspace" in path for path in paths)
-    assert not any(path.endswith("/conversations") for path in paths)
 
 
 def test_injected_app_health_and_readiness_do_not_require_process_resources() -> None:
@@ -199,3 +207,50 @@ async def test_web_runtime_loads_apollo_once_without_monitoring(
 
     assert runtime.settings is settings
     assert events == ["load"]
+
+
+async def test_web_runtime_collects_full_monitor_metrics(tmp_path: Path) -> None:
+    settings = WebApiSettings(
+        workspace={"storage_root": str(tmp_path / "workspace")},
+        media={"root": str(tmp_path / "media")},
+    )
+    bootstrap = WebApiBootstrapSettings(PROJECT_HOME=tmp_path)
+    runtime = ZhizhiApiRuntime(bootstrap, settings=settings)
+
+    metrics = await runtime._collect_monitor_metrics()
+    assert {"cpu", "external", "file_interactive", "file_bulk"} <= set(metrics.blocking_lanes)
+    assert {"upload_ingress", "download_egress", "download_open_files"} <= set(metrics.http_io)
+    assert {"upload_buffer", "download_media"} <= set(metrics.memory_budgets)
+
+
+def test_non_ascii_service_token_returns_401_not_500(tmp_path: Path) -> None:
+    async def _noop() -> None:
+        return None
+
+    runtime = cast(
+        Any,
+        SimpleNamespace(
+            ready=True,
+            startup=_noop,
+            shutdown=_noop,
+            settings=WebApiSettings(
+                workspace={"storage_root": str(tmp_path / "workspace")},
+                media={"root": str(tmp_path / "media")},
+                agent={"service_auth_token": "secret-token-123"},
+            ),
+        ),
+    )
+    app = create_app(service=cast(Any, _Service()), catalog=_Catalog(), runtime=runtime)
+    import httpx
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get(
+            "/api/agent/capabilities",
+            params={
+                "tenant_code": "tenant-1",
+                "principal_id": "user-1",
+                "principal_type": "user",
+            },
+            headers=httpx.Headers([(b"x-zhizhi-service-token", b"\xe9\xff")]),
+        )
+        assert response.status_code == 401

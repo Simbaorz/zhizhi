@@ -61,7 +61,8 @@ class MysqlOrganizationDirectory:
         normalized = keyword.strip()
         if not normalized:
             return ()
-        pattern = f"%{normalized}%"
+        escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         async with self._sessions() as session:
             matched = tuple(
                 await session.scalars(
@@ -69,9 +70,9 @@ class MysqlOrganizationDirectory:
                     .where(
                         OrganizationUnitModel.status == ACTIVE_STATUS,
                         or_(
-                            OrganizationUnitModel.name.ilike(pattern),
-                            OrganizationUnitModel.external_key.ilike(pattern),
-                            OrganizationUnitModel.unit_type.ilike(pattern),
+                            OrganizationUnitModel.name.ilike(pattern, escape="\\"),
+                            OrganizationUnitModel.external_key.ilike(pattern, escape="\\"),
+                            OrganizationUnitModel.unit_type.ilike(pattern, escape="\\"),
                         ),
                     )
                     .limit(self._max_query_rows + 1)

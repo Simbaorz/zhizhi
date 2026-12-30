@@ -23,6 +23,7 @@
     "@element-plus/icons-vue": "^2.3.2",
     "@lezer/highlight": "^1.2.3",
     "codemirror": "^6.0.2",
+    "dompurify": "^3.4.0",
     "element-plus": "^2.14.2",
     "md-editor-v3": "^6.5.0",
     "pinia": "^2.1.7",

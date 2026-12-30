@@ -1,12 +1,15 @@
 import type {
+  AgentSession,
+  AvailableAgentsResponse,
   ChatAttachment,
   ChatCapabilities,
   ConversationState,
-  AgentSession,
   MessagePage,
   SlashCandidate,
   SlashTarget,
   StreamEvent,
+  TurnFeedbackOptions,
+  TurnFeedbackRecord,
 } from "@/types";
 import { readSseStream } from "@/utils/sse";
 import { encryptPasswords, type PasswordKey } from "@/api/passwordCrypto";
@@ -152,15 +155,56 @@ export function updateConversation(id: string, patch: { title?: string; archived
   });
 }
 
-export function getCapabilities(session: AgentSession): Promise<ChatCapabilities> {
-  return fetchJson<ChatCapabilities>(`${conversationPath(session)}/capabilities`);
+export function getCapabilities(
+  session: AgentSession,
+  agentKey = "",
+): Promise<ChatCapabilities> {
+  return fetchJson<ChatCapabilities>(`${conversationPath(session)}/capabilities`, {
+    query: agentKey ? { agent_key: agentKey } : undefined,
+  });
+}
+
+export function getAvailableAgents(session: AgentSession): Promise<AvailableAgentsResponse> {
+  return fetchJson<AvailableAgentsResponse>(`${conversationPath(session)}/agents`);
+}
+
+export function getSubagentMessages(
+  session: AgentSession,
+  childConversationId: string,
+): Promise<MessagePage> {
+  return fetchJson<MessagePage>(
+    `${conversationPath(session)}/subagents/${encodeURIComponent(childConversationId)}/messages`,
+  );
+}
+
+export function getFeedbackOptions(): Promise<TurnFeedbackOptions> {
+  return fetchJson<TurnFeedbackOptions>("/api/feedback/options");
+}
+
+export function submitTurnFeedback(
+  session: AgentSession,
+  payload: {
+    run_id: string;
+    rating: "up" | "down";
+    error_types: string[];
+    correction_text: string;
+  },
+): Promise<TurnFeedbackRecord> {
+  return fetchJson<TurnFeedbackRecord>(`${conversationPath(session)}/feedback`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function getSlashCandidates(
   session: AgentSession,
+  agentKey = "",
 ): Promise<SlashCandidate[]> {
   const response = await fetchJson<{ items: SlashCandidate[] }>(
     `${conversationPath(session)}/slash-candidates`,
+    {
+      query: agentKey ? { agent_key: agentKey } : undefined,
+    },
   );
   return response.items;
 }
@@ -190,13 +234,17 @@ export async function uploadAttachment(
   session: AgentSession,
   requestId: string,
   file: File,
+  agentKey = "",
+  signal?: AbortSignal,
 ): Promise<ChatAttachment> {
   const form = new FormData();
   form.set("request_id", requestId);
+  if (agentKey) form.set("agent_key", agentKey);
   form.set("file", file);
   return fetchJson<ChatAttachment>(`${conversationPath(session)}/attachments`, {
     method: "POST",
     body: form,
+    signal,
   });
 }
 
@@ -233,6 +281,7 @@ export function streamChat(payload: {
   attachmentIds: string[];
   requestId: string;
   slashTarget: SlashTarget | null;
+  agentKey?: string;
   signal: AbortSignal;
   onEvent: (event: StreamEvent) => void;
 }): Promise<void> {
@@ -243,6 +292,7 @@ export function streamChat(payload: {
       attachment_ids: payload.attachmentIds,
       request_id: payload.requestId,
       slash_target: payload.slashTarget,
+      ...(payload.agentKey ? { agent_key: payload.agentKey } : {}),
     },
     payload.signal,
     payload.onEvent,

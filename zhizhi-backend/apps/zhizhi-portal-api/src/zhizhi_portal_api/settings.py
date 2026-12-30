@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr, model_validator
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from gewu_core.config import SettingsModel, flatten_yaml_settings, load_settings_from_values
@@ -21,9 +21,17 @@ class PortalSettings(SettingsModel):
     platform_config_file: str = "conf/admin.yml"
     database_file: str = "var/portal/portal.db"
     agent_api_url: str = "http://127.0.0.1:8000"
+    agent_service_token: SecretStr = Field(default=SecretStr(""))
     cookie_secure: bool = True
     session_hours: int = Field(default=12, ge=1, le=168)
     max_image_bytes: int = Field(default=8 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024)
+
+    @model_validator(mode="after")
+    def reject_whitespace_service_token(self) -> "PortalSettings":
+        raw = self.agent_service_token.get_secret_value()
+        if raw and not raw.strip():
+            raise ValueError("portal.agent_service_token must not be whitespace-only.")
+        return self
 
 
 class PortalProcessSettings(SettingsModel):

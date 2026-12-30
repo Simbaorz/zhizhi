@@ -141,7 +141,8 @@ async def grant(
     user: AdminSessionDep,
     management: DataSourceAdminService = _SERVICE,
 ) -> dict[str, Any]:
-    return (await management.grant(user, payload)).model_dump(mode="json")
+    sanitized = payload.model_copy(update={"id": ""})
+    return (await management.grant(user, sanitized)).model_dump(mode="json")
 
 
 @router.delete("/entitlements")

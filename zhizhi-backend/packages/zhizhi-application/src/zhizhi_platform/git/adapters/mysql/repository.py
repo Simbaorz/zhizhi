@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from datetime import datetime
 
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -93,6 +94,34 @@ class MysqlAdminGitRepository:
                 row = GitRepositoryModel()
                 session.add(row)
             self._apply_repository(row, repository)
+            await session.commit()
+            await session.refresh(row)
+            return self._repository_to_domain(row)
+
+    async def update_repository_test_result(
+        self,
+        repository_id: str,
+        *,
+        status: str,
+        message: str,
+        tested_at: datetime,
+        expected_repo_url: str | None = None,
+        expected_credential_ciphertext: str | None = None,
+    ) -> ManagedGitRepository | None:
+        async with self._sessions() as session:
+            row = await session.get(GitRepositoryModel, repository_id, with_for_update=True)
+            if row is None:
+                return None
+            if (
+                expected_repo_url is not None and row.repo_url != expected_repo_url
+            ) or (
+                expected_credential_ciphertext is not None
+                and row.credential_ciphertext != expected_credential_ciphertext
+            ):
+                return self._repository_to_domain(row)
+            row.last_test_status = status
+            row.last_test_message = message
+            row.last_test_time = tested_at
             await session.commit()
             await session.refresh(row)
             return self._repository_to_domain(row)

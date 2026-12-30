@@ -1,96 +1,352 @@
+/* 致知 · 靛墨清韵 (Zhizhi Studio) — Brand Surfaces & Topbar */
+
 .sidebar-brand {
   justify-content: flex-start;
-  gap: 12px;
-  padding: 8px 16px;
-  background: #f5f2ff url("../assets/zhizhi-brand-background.png") right center / cover no-repeat;
-  border-bottom-color: #e7e2f3;
+  gap: 11px;
+  min-height: var(--admin-header-height);
+  padding: 10px 18px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--border-weak);
+  transition: background-color 160ms ease;
 }
-.sidebar-logo {
-  inline-size: 44px;
-  block-size: 44px;
-  padding: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.95);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.84);
-  box-shadow: 0 4px 12px rgba(86, 69, 151, 0.08);
-}
-.sidebar-brand strong { font-size: 20px; font-weight: 750; letter-spacing: 0.04em; }
-.sidebar-brand small { margin-top: 5px; color: #77718c; font-size: 10px; letter-spacing: 0.04em; white-space: nowrap; }
-.sidebar-brand-divider { margin-inline: 6px; color: #b5a9cf; }
-.sidebar-collapsed .sidebar-brand { background-position: left center; }
 
+.sidebar-brand:hover {
+  background: var(--bg-panel);
+}
+
+.sidebar-logo {
+  inline-size: 38px;
+  block-size: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  object-fit: contain;
+  filter: none;
+  flex: 0 0 auto;
+}
+
+.sidebar-brand strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 740;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.sidebar-brand small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.sidebar-brand-divider {
+  margin-inline: 5px;
+  color: var(--border-strong);
+}
+
+.sidebar-collapsed .sidebar-brand {
+  justify-content: center;
+  padding: 10px 12px;
+}
+
+/* Clean, Unclipped Enterprise Topbar */
 .admin-topbar,
 body.form-drawer-open .admin-topbar {
-  background-color: #f7f5fc;
-  background-image:
-    linear-gradient(90deg, rgba(244, 241, 252, 0.96), rgba(253, 252, 255, 0.94) 38%, rgba(249, 247, 254, 0.88) 65%, rgba(244, 240, 252, 0.7)),
-    url("../assets/zhizhi-brand-background.png");
-  background-position: center, right center;
-  background-size: cover, 440px auto;
-  background-repeat: no-repeat;
-  border-bottom-color: #e7e2ef;
-  box-shadow: 0 2px 10px rgba(61, 43, 105, 0.025);
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: #ffffff;
+  background-image: none;
+  border-bottom: 1px solid var(--border-weak);
+  box-shadow: none;
+  padding: 0 24px !important;
+  gap: 16px;
 }
 
-.topbar-breadcrumb .el-breadcrumb__inner { color: #827a96; font-weight: 500; }
-.topbar-breadcrumb .el-breadcrumb__separator { margin-inline: 12px; color: #c1b8d0; font-weight: 400; }
-.topbar-breadcrumb .el-breadcrumb__item:last-child .el-breadcrumb__inner { color: #39304e; font-weight: 700; }
+.topbar-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.topbar-breadcrumb .el-breadcrumb__inner {
+  color: var(--text-tertiary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.topbar-breadcrumb .el-breadcrumb__separator {
+  margin-inline: 10px;
+  color: var(--border-strong);
+  font-weight: 400;
+}
+
+.topbar-breadcrumb .el-breadcrumb__item:last-child .el-breadcrumb__inner {
+  color: var(--text-primary);
+  font-weight: 680;
+}
+
+.topbar-actions.el-space {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  gap: 8px !important;
+  margin-right: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+.topbar-actions.el-space > .el-space__item {
+  margin-right: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+.topbar-tenant-select {
+  width: clamp(9.5rem, 12vw, 13rem);
+}
 
 .topbar-tenant-select .el-select__wrapper {
-  min-height: 34px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.65);
-  box-shadow: 0 0 0 1px rgba(130, 111, 173, 0.14) inset, 0 2px 5px rgba(61, 43, 105, 0.025);
+  min-height: 32px;
+  border-radius: 8px;
+  background: var(--bg-panel);
+  box-shadow: 0 0 0 1px var(--border-weak) inset;
+  padding: 0 10px;
 }
+
 .topbar-tenant-select .el-select__wrapper:hover,
 .topbar-tenant-select .el-select__wrapper.is-focused {
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 0 0 1px rgba(104, 82, 193, 0.35) inset;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px var(--accent) inset,
+    0 0 0 2px rgba(79, 91, 213, 0.12);
 }
-.topbar-tenant-prefix { color: #92889f; font-weight: 500; }
-.topbar-refresh-button.el-button { color: #9387a7; border-radius: 9px; }
-.topbar-account-menu { margin-left: 6px; padding-left: 12px; border-left: 1px solid rgba(130, 111, 173, 0.16); }
-.topbar-account-trigger.el-button { min-height: 36px; border-radius: 9px; padding-inline: 6px; }
+
+.topbar-tenant-prefix {
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.topbar-refresh-button.el-button {
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border-weak);
+  background: #ffffff;
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+
+.topbar-refresh-button.el-button:hover {
+  border-color: rgba(79, 91, 213, 0.35);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.topbar-account-menu {
+  margin-left: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-weak);
+  flex: 0 0 auto;
+}
+
+.topbar-account-trigger.el-button {
+  min-height: 34px;
+  min-width: auto !important;
+  max-width: none !important;
+  width: auto;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 3px 8px 3px 4px !important;
+  box-shadow: none;
+}
+
+.topbar-account-trigger.el-button:hover,
+.topbar-account-trigger.el-button:focus-visible {
+  border-color: var(--border-weak);
+  background: var(--bg-panel);
+  box-shadow: none;
+}
+
 .topbar-account-trigger .topbar-account-avatar.el-avatar {
-  background: #eae3fb;
-  color: #7357c3;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8) inset;
+  inline-size: 26px;
+  block-size: 26px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid #d4d8fa;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
 }
-.topbar-account-copy strong { color: #39304e; }
-.topbar-account-copy small { color: #92889f; }
+
+.topbar-account-copy strong {
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 660;
+  line-height: 1.2;
+}
+
+.topbar-account-copy small {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.2;
+}
 
 @media (max-width: 960px) {
-  .topbar-account-menu { margin-left: 0; padding-left: 6px; }
-  .topbar-breadcrumb .el-breadcrumb__separator { margin-inline: 8px; }
+  .admin-topbar,
+  body.form-drawer-open .admin-topbar {
+    padding: 0 14px !important;
+  }
+
+  .topbar-account-menu {
+    margin-left: 0;
+    padding-left: 8px;
+  }
+}
+
+/* Login & Setup Editorial Brand Panels */
+.login-page {
+  background:
+    radial-gradient(circle at 12% 14%, rgba(79, 91, 213, 0.06), transparent 44%),
+    var(--bg-canvas);
+}
+
+.login-shell {
+  border: 1px solid var(--border-weak);
+  border-radius: 16px;
+  box-shadow: 0 20px 50px rgba(29, 36, 51, 0.07);
+  overflow: hidden;
+  background: #ffffff;
 }
 
 .login-brand {
   justify-content: flex-start;
-  background-color: #f6f3ff;
-  background-image: linear-gradient(90deg, rgba(248, 246, 255, 0.82), rgba(248, 246, 255, 0.1)), url("../assets/zhizhi-brand-background.png");
+  background-color: #f6f8fe;
+  background-image:
+    linear-gradient(125deg, rgba(246, 248, 254, 0.96) 40%, rgba(235, 239, 253, 0.78) 100%),
+    url("../assets/zhizhi-brand-background.png");
   background-position: center, right center;
   background-size: cover;
   background-repeat: no-repeat;
+  border-right: 1px solid var(--border-weak);
 }
-.brand-lockup { align-items: flex-start; text-align: left; }
+
+.brand-lockup {
+  align-items: flex-start;
+  text-align: left;
+}
+
 .brand-orb {
-  width: 84px;
-  height: 84px;
-  border-radius: 22px;
-  border-color: rgba(255, 255, 255, 0.95);
-  background: rgba(255, 255, 255, 0.82);
-  box-shadow: 0 7px 22px rgba(86, 69, 151, 0.09);
+  width: 72px;
+  height: 72px;
+  border-radius: 18px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
-.brand-mascot { width: 62px; height: 62px; filter: none; }
-.brand-title { font-size: 32px; letter-spacing: 0.04em; }
-.brand-subtitle { color: #77718c; font-size: 12px; letter-spacing: 0.12em; }
-.setup-brand { padding: 8px 14px; border-radius: 12px; background: #f5f2ff url("../assets/zhizhi-brand-background.png") right center / cover no-repeat; }
+
+.brand-mascot {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  filter: none;
+}
+
+.brand-eyebrow {
+  margin-top: 20px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+}
+
+.brand-title {
+  margin-top: 6px;
+  color: var(--text-primary);
+  font-size: 32px;
+  font-weight: 760;
+  letter-spacing: 0.04em;
+  line-height: 1.15;
+}
+
+.brand-subtitle {
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.brand-pillars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.brand-pillars span {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border: 1px solid #d6ddfa;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.setup-brand {
+  padding: 10px 16px;
+  border: 1px solid var(--border-weak);
+  border-radius: 12px;
+  background: var(--bg-panel);
+}
 
 @media (max-width: 900px) {
-  .login-brand { background-size: cover; }
-  .brand-lockup { display: grid; grid-template-columns: 64px 1fr; gap: 4px 16px; }
-  .brand-orb { grid-row: 1 / 3; width: 64px; height: 64px; border-radius: 17px; }
-  .brand-mascot { width: 46px; height: 46px; }
-  .brand-title { align-self: end; margin-top: 0; font-size: 27px; }
-  .brand-subtitle { align-self: start; margin-top: 0; }
+  .login-brand {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-weak);
+  }
+
+  .brand-lockup {
+    display: grid;
+    grid-template-columns: 56px 1fr;
+    gap: 4px 14px;
+  }
+
+  .brand-orb,
+  .brand-mascot {
+    grid-row: 1 / 4;
+    width: 56px;
+    height: 56px;
+  }
+
+  .brand-eyebrow,
+  .brand-title,
+  .brand-subtitle {
+    margin-top: 0;
+  }
+
+  .brand-title {
+    font-size: 24px;
+  }
+
+  .brand-pillars {
+    grid-column: 1 / -1;
+    margin-top: 10px;
+  }
 }

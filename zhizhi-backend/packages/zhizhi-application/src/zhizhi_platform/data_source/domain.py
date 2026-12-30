@@ -2,10 +2,44 @@
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_CARRIER_GRADE_NAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
+_ALIBABA_METADATA_IP = ipaddress.IPv4Address("100.100.100.200")
+_AWS_IPV6_METADATA_IP = ipaddress.IPv6Address("fd00:ec2::254")
+_IPV4_COMPATIBLE_V6 = ipaddress.IPv6Network("::/96")
+
+
+def is_forbidden_ip_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if an IP (or its IPv4-embedded equivalent) targets metadata/link-local/reserved space."""
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [address]
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            candidates.append(address.ipv4_mapped)
+        if address.sixtofour is not None:
+            candidates.append(address.sixtofour)
+        if address.teredo is not None:
+            candidates.extend(address.teredo)
+        # Check RFC 6052 well-known NAT64 prefix 64:ff9b::/96 and deprecated ::/96 IPv4-compatible
+        packed = address.packed
+        if packed[:12] == b"\x00\x64\xff\x9b\x00\x00\x00\x00\x00\x00\x00\x00" or (
+            address in _IPV4_COMPATIBLE_V6 and not address.is_unspecified and not address.is_loopback
+        ):
+            candidates.append(ipaddress.IPv4Address(packed[12:]))
+    for ip in candidates:
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+            return True
+        if isinstance(ip, ipaddress.IPv4Address):
+            if ip in _CARRIER_GRADE_NAT_NET or ip == _ALIBABA_METADATA_IP:
+                return True
+        elif ip == _AWS_IPV6_METADATA_IP:
+            return True
+    return False
 
 
 class DataSourceConfig(BaseModel):
@@ -37,6 +71,26 @@ class DataSourceConfig(BaseModel):
     tls: bool = False
     last_test_status: str = "untested"
 
+    @field_validator("host")
+    @classmethod
+    def validate_db_host(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or any(ord(char) < 0x21 or ord(char) > 0x7E for char in cleaned):
+            raise ValueError("Database host must contain only printable ASCII characters.")
+        host = cleaned.rstrip(".").strip("[]")
+        literal_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+        try:
+            literal_ip = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                literal_ip = ipaddress.IPv4Address(socket.inet_aton(host))
+            except OSError:
+                literal_ip = None
+        if literal_ip is not None:
+            if is_forbidden_ip_address(literal_ip):
+                raise ValueError("Database host IP address is not permitted.")
+        return cleaned
+
     @field_validator("tag", mode="before")
     @classmethod
     def normalize_tag(cls, value: str) -> str:
@@ -45,18 +99,36 @@ class DataSourceConfig(BaseModel):
     @field_validator("endpoint_url")
     @classmethod
     def require_http_endpoint(cls, value: str) -> str:
-        parsed = urlsplit(value)
+        if any(ord(char) < 0x21 or ord(char) > 0x7E for char in value):
+            raise ValueError("MCP endpoint must contain only printable ASCII characters.")
+        try:
+            parsed = urlsplit(value)
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("MCP endpoint URL is invalid.") from exc
         if (
             parsed.scheme not in {"http", "https"}
             or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+            or "?" in value
+            or "#" in value
         ):
             raise ValueError(
                 "MCP endpoint must be an HTTP(S) URL without embedded credentials, query, or fragment."
             )
+        host = parsed.hostname.rstrip(".").strip("[]")
+        literal_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+        try:
+            literal_ip = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                literal_ip = ipaddress.IPv4Address(socket.inet_aton(host))
+            except OSError:
+                literal_ip = None
+        if literal_ip is not None:
+            if is_forbidden_ip_address(literal_ip):
+                raise ValueError("MCP endpoint IP address is not permitted.")
         return value.rstrip("/")
 
     def public(self, *, detailed: bool = False) -> dict[str, object]:

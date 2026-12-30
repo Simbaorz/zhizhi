@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Annotated, cast
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import aclosing, asynccontextmanager, suppress
+from typing import Annotated, Literal, cast
 
 from fastapi import (
     Body,
@@ -47,12 +49,19 @@ from zhizhi import (
     AgentUploadAttachmentCommand,
     AgentWorkbenchService,
     AskAnswerCommand,
+    ConversationPatchCommand,
     SlashCatalog,
+    TurnFeedbackCommand,
 )
 from zhizhi_web_api.error_messages import localized_error_message, localized_message_page
 from zhizhi_web_api.runtime import ZhizhiApiRuntime
 from zhizhi_web_api.settings import WebApiBootstrapSettings
-from zhizhi_web_api.sse import encode_sse_event, encode_stream_end, encode_stream_error
+from zhizhi_web_api.sse import (
+    encode_sse_event,
+    encode_stream_end,
+    encode_stream_error,
+    encode_title_updated,
+)
 
 
 class InterruptResult(BaseModel):
@@ -100,10 +109,16 @@ def create_app(
         title="致知 Web API",
         version="0.1.0",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
     app_.state.workbench_service = service
     app_.state.slash_catalog = catalog
     app_.state.runtime = resolved_runtime
+    attach = getattr(resolved_runtime, "attach_app_state", None)
+    if callable(attach):
+        attach(app_.state)
     app_.add_middleware(
         HttpRequestBodyLimitMiddleware,
         body_limit_resolver=_agent_request_body_limit,
@@ -153,6 +168,43 @@ def create_app(
             content={"code": "ask_not_pending", "detail": "No resumable ask_user request."},
         )
 
+    @app_.exception_handler(SafeExecutionError)
+    async def safe_execution_error(_: Request, exc: SafeExecutionError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": exc.code,
+                "detail": localized_error_message(exc.code, exc.message),
+            },
+        )
+
+    @app_.middleware("http")
+    async def verify_service_auth(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        runtime_settings = getattr(resolved_runtime, "settings", None)
+        agent_settings = getattr(runtime_settings, "agent", None)
+        token_secret = getattr(agent_settings, "service_auth_token", None)
+        configured = (
+            token_secret.get_secret_value().strip()
+            if token_secret is not None and hasattr(token_secret, "get_secret_value")
+            else str(token_secret or "").strip()
+        )
+        from starlette.routing import get_route_path
+
+        scope_path = get_route_path(request.scope) or str(request.scope.get("path") or "")
+        if configured and (scope_path == "/api/agent" or scope_path.startswith("/api/agent/")):
+            provided = request.headers.get("x-zhizhi-service-token", "")
+            if not provided or not hmac.compare_digest(
+                provided.encode("utf-8"), configured.encode("utf-8")
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={"code": "unauthorized", "detail": "Invalid service token."},
+                )
+        return await call_next(request)
+
     @app_.get("/healthz")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -165,17 +217,94 @@ def create_app(
 
     @app_.post("/api/agent/chat/stream")
     async def stream_chat(command: AgentTurnCommand) -> StreamingResponse:
-        session = await _service(app_).start_turn(command)
+        service_ = _service(app_)
+        session = await service_.start_turn(command)
+        title_handle = service_.take_title_handle(session.run_id)
 
         async def events() -> AsyncIterator[str]:
+            title_emitted = False
             try:
-                async for event in session.stream():
-                    yield encode_sse_event(
-                        event,
+                async with aclosing(session.stream()) as stream:
+                    async for event in stream:
+                        if title_handle is not None:
+                            title_handle.on_stream_event(event)
+                        yield encode_sse_event(
+                            event,
+                            run_id=session.run_id,
+                            request_id=command.request_id,
+                            conversation_id=session.conversation_id,
+                        )
+                        if (
+                            not title_emitted
+                            and title_handle is not None
+                            and title_handle.ready_event.is_set()
+                            and title_handle.generated_title
+                        ):
+                            title_emitted = True
+                            yield encode_title_updated(
+                                title=title_handle.generated_title,
+                                run_id=session.run_id,
+                                request_id=command.request_id,
+                                conversation_id=session.conversation_id,
+                            )
+            except Exception as exc:  # noqa: BLE001
+                yield _safe_stream_error(
+                    exc,
+                    run_id=session.run_id,
+                    request_id=command.request_id,
+                    conversation_id=session.conversation_id,
+                )
+            else:
+                if (
+                    not title_emitted
+                    and title_handle is not None
+                    and title_handle.is_pending()
+                ):
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(title_handle.ready_event.wait(), timeout=2.0)
+                if (
+                    not title_emitted
+                    and title_handle is not None
+                    and title_handle.ready_event.is_set()
+                    and title_handle.generated_title
+                ):
+                    yield encode_title_updated(
+                        title=title_handle.generated_title,
                         run_id=session.run_id,
                         request_id=command.request_id,
                         conversation_id=session.conversation_id,
                     )
+                yield encode_stream_end(
+                    run_id=session.run_id,
+                    request_id=command.request_id,
+                    conversation_id=session.conversation_id,
+                )
+            finally:
+                if title_handle is not None and not title_handle.is_pending():
+                    release = getattr(service_, "release_title_handle", None)
+                    if callable(release):
+                        release(title_handle)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app_.post("/api/agent/chat/ask-answer")
+    async def answer_ask(command: AskAnswerCommand) -> StreamingResponse:
+        session = await _service(app_).resume_ask(command)
+
+        async def events() -> AsyncIterator[str]:
+            try:
+                async with aclosing(session.stream()) as stream:
+                    async for event in stream:
+                        yield encode_sse_event(
+                            event,
+                            run_id=session.run_id,
+                            request_id=command.request_id,
+                            conversation_id=session.conversation_id,
+                        )
             except Exception as exc:  # noqa: BLE001
                 yield _safe_stream_error(
                     exc,
@@ -196,40 +325,77 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app_.post("/api/agent/chat/ask-answer")
-    async def answer_ask(command: AskAnswerCommand) -> StreamingResponse:
-        session = await _service(app_).resume_ask(command)
-
-        async def events() -> AsyncIterator[str]:
-            try:
-                async for event in session.stream():
-                    yield encode_sse_event(
-                        event,
-                        run_id=session.run_id,
-                        request_id=command.request_id,
-                        conversation_id=session.conversation_id,
-                    )
-            except Exception as exc:  # noqa: BLE001
-                yield _safe_stream_error(
-                    exc,
-                    run_id=session.run_id,
-                    request_id=command.request_id,
-                    conversation_id=session.conversation_id,
-                )
-            else:
-                yield encode_stream_end(
-                    run_id=session.run_id,
-                    request_id=command.request_id,
-                    conversation_id=session.conversation_id,
-                )
-
-        return StreamingResponse(events(), media_type="text/event-stream")
-
     @app_.get("/api/agent/capabilities")
     async def capabilities(
         context: Annotated[AgentContext, Depends(agent_context)],
     ) -> object:
         return await _service(app_).capabilities(context)
+
+    @app_.get("/api/agent/agents")
+    async def list_agents(
+        context: Annotated[AgentContext, Depends(agent_context)],
+    ) -> object:
+        return await _service(app_).list_agents(context)
+
+    @app_.get("/api/agent/conversations")
+    async def list_conversations(
+        context: Annotated[AgentContext, Depends(agent_context)],
+        include_archived: Annotated[bool, Query()] = False,
+        limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    ) -> object:
+        return await _service(app_).list_conversations(
+            context,
+            include_archived=include_archived,
+            limit=limit,
+        )
+
+    @app_.patch("/api/agent/conversations/{conversation_id}")
+    async def patch_conversation(
+        conversation_id: Annotated[str, Path(min_length=1, max_length=255)],
+        command: Annotated[ConversationPatchCommand, Body()],
+    ) -> object:
+        cleaned_id = conversation_id.strip()
+        if not cleaned_id:
+            raise HTTPException(status_code=422, detail="conversation_id must not be blank")
+        return await _service(app_).patch_conversation(
+            command.model_copy(
+                update={"conversation_id": cleaned_id, "conversation_scoped": True}
+            )
+        )
+
+    @app_.get(
+        "/api/agent/conversations/{conversation_id}/subagents/{child_conversation_id}/messages"
+    )
+    async def subagent_messages(
+        conversation_id: Annotated[str, Path(min_length=1, max_length=255)],
+        child_conversation_id: Annotated[str, Path(min_length=1, max_length=255)],
+        context: Annotated[AgentContext, Depends(agent_context)],
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> object:
+        page = await _service(app_).list_subagent_messages(
+            _path_context(context, conversation_id),
+            child_conversation_id,
+            limit=limit,
+        )
+        return localized_message_page(page)
+
+    @app_.get("/api/agent/feedback/options")
+    async def feedback_options() -> object:
+        return await _service(app_).feedback_options()
+
+    @app_.post("/api/agent/conversations/{conversation_id}/feedback")
+    async def submit_feedback(
+        conversation_id: Annotated[str, Path(min_length=1, max_length=255)],
+        command: Annotated[TurnFeedbackCommand, Body()],
+    ) -> object:
+        cleaned_id = conversation_id.strip()
+        if not cleaned_id:
+            raise HTTPException(status_code=422, detail="conversation_id must not be blank")
+        return await _service(app_).submit_feedback(
+            command.model_copy(
+                update={"conversation_id": cleaned_id, "conversation_scoped": True}
+            )
+        )
 
     @app_.post(
         "/api/agent/chat/attachments",
@@ -240,28 +406,45 @@ def create_app(
         conversation_id: Annotated[str, Form(min_length=1, max_length=255)],
         tenant_code: Annotated[str, Form(min_length=1, max_length=64)],
         principal_id: Annotated[str, Form(min_length=1, max_length=128)],
-        principal_type: Annotated[str, Form(min_length=1, max_length=32)],
+        principal_type: Annotated[Literal["user", "service"], Form()],
         request_id: Annotated[str, Form(min_length=1, max_length=64)],
         file: Annotated[UploadFile, File()],
         active_organization_unit_id: Annotated[str, Form(max_length=64)] = "",
+        agent_key: Annotated[str, Form(max_length=64)] = "",
     ) -> ChatAttachmentResponse:
         service_ = _service(app_)
+        try:
+            AgentContext(
+                conversation_id=conversation_id,
+                tenant_code=tenant_code,
+                active_organization_unit_id=active_organization_unit_id,
+                principal_id=principal_id,
+                principal_type=principal_type,
+                agent_key=agent_key,
+            )
+            if not request_id.strip():
+                raise ValueError("request_id must not be blank.")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         async with buffered_limited_upload_file(
             request,
             file,
             service_.max_image_bytes,
         ) as data:
-            attachment = await service_.upload_attachment(
-                AgentUploadAttachmentCommand(
+            try:
+                command = AgentUploadAttachmentCommand(
                     conversation_id=conversation_id,
                     tenant_code=tenant_code,
                     active_organization_unit_id=active_organization_unit_id,
                     principal_id=principal_id,
                     principal_type=principal_type,
+                    agent_key=agent_key,
                     request_id=request_id,
                     data=data,
                 )
-            )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            attachment = await service_.upload_attachment(command)
         return _attachment_response(attachment)
 
     @app_.get(
@@ -360,18 +543,35 @@ def agent_context(
     principal_id: Annotated[str, Query(min_length=1, max_length=128)],
     principal_type: Annotated[str, Query(min_length=1, max_length=32)],
     active_organization_unit_id: Annotated[str, Query(max_length=64)] = "",
+    agent_key: Annotated[str, Query(max_length=64)] = "",
+    user_name: Annotated[str, Query(max_length=128)] = "",
 ) -> AgentContext:
-    return AgentContext(
-        conversation_id=request.path_params.get("conversation_id", "catalog"),
-        tenant_code=tenant_code,
-        active_organization_unit_id=active_organization_unit_id,
-        principal_id=principal_id,
-        principal_type=principal_type,
-    )
+    path_conversation_id = str(request.path_params.get("conversation_id") or "").strip()
+    query_conversation_id = str(request.query_params.get("conversation_id") or "").strip()
+    if len(query_conversation_id) > 255:
+        raise HTTPException(status_code=422, detail="conversation_id is too long")
+    has_explicit_conversation = bool(path_conversation_id or query_conversation_id)
+    resolved_conversation_id = path_conversation_id or query_conversation_id or "catalog"
+    try:
+        return AgentContext(
+            conversation_id=resolved_conversation_id,
+            conversation_scoped=has_explicit_conversation,
+            tenant_code=tenant_code,
+            active_organization_unit_id=active_organization_unit_id,
+            principal_id=principal_id,
+            principal_type=principal_type,
+            agent_key=agent_key,
+            user_name=user_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _path_context(context: AgentContext, conversation_id: str) -> AgentContext:
-    return context.model_copy(update={"conversation_id": conversation_id})
+    cleaned = conversation_id.strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="conversation_id must not be blank")
+    return context.model_copy(update={"conversation_id": cleaned, "conversation_scoped": True})
 
 
 def _attachment_response(attachment: StoredAttachment) -> ChatAttachmentResponse:
@@ -432,6 +632,7 @@ def _application_status(kind: ApplicationErrorKind) -> int:
         ApplicationErrorKind.NOT_FOUND: 404,
         ApplicationErrorKind.CONFLICT: 409,
         ApplicationErrorKind.PAYLOAD_TOO_LARGE: 413,
+        ApplicationErrorKind.INTERNAL: 500,
         ApplicationErrorKind.UNAVAILABLE: 503,
         ApplicationErrorKind.TIMEOUT: 504,
     }.get(kind, 422)

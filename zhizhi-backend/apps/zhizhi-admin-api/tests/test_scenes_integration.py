@@ -28,6 +28,7 @@ from zhizhi_platform.iam.adapters.mysql.models import (
     AdminRolePermissionModel,
     AdminTenantMemberModel,
     AdminTenantRoleModel,
+    AdminTenantScopeModel,
     AdminUserModel,
     OrganizationUnitModel,
     TenantModel,
@@ -578,8 +579,9 @@ def test_scene_git_dispatch_failure_marks_job_failed(tmp_path: Path) -> None:
             json=scope,
         )
         assert response.status_code == 503
-        expected_error = str(response.json()["detail"])
-        assert expected_error.startswith("broker unavailable for job_")
+        detail = str(response.json()["detail"])
+        assert detail == "Scene Git sync dispatcher is temporarily unavailable."
+        assert "broker unavailable" not in detail
 
     engine = create_engine(f"sqlite:///{tmp_path / 'zhizhi.db'}")
     try:
@@ -588,7 +590,8 @@ def test_scene_git_dispatch_failure_marks_job_failed(tmp_path: Path) -> None:
             assert len(jobs) == 1
             assert jobs[0].status == "failed"
             assert jobs[0].active_key is None
-            assert jobs[0].error == expected_error
+            assert jobs[0].error == "Sync job dispatch failed."
+            assert "broker unavailable" not in (jobs[0].error or "")
     finally:
         engine.dispose()
 
@@ -1048,6 +1051,12 @@ def _seed_scoped_scene_admin(project_home: Path) -> None:
                         id="scene-view-member-role",
                         tenant_member_id="scene-view-member",
                         role_id="role-scene-view",
+                    ),
+                    AdminTenantScopeModel(
+                        id="scene-view-member-scope",
+                        tenant_member_id="scene-view-member",
+                        scope_type="tenant",
+                        scope_organization_unit_id="",
                     ),
                 ]
             )

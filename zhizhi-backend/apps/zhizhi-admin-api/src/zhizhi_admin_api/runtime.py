@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from zhizhi.assets import (
     MysqlSharedAssetRepository,
     MysqlSharedSceneAssetRepository,
@@ -21,11 +23,13 @@ from gewu_core.observability import (
 )
 from gewu_core.redis import RedisClient
 from gewu_core.runtime_health import RuntimeReadinessSnapshot
+from gewu_core.secrets import ConfiguredJsonSecretCipher
 from zhizhi_admin_api.bootstrap_service import AdminBootstrapService
 from zhizhi_admin_api.organization_references import MysqlOrganizationReferenceQuery
 from zhizhi_admin_api.scene_git_dispatcher import CelerySceneGitSyncDispatcher
 from zhizhi_admin_api.settings import AdminApiSettings
 from zhizhi_admin_api.shared_asset_admin import ZhizhiAssetAdminService
+from zhizhi_platform.agents.admin_service import AgentAdminService
 from zhizhi_platform.audit import AdminAuditWriter, MysqlAdminAuditLogRepository
 from zhizhi_platform.bootstrap import (
     resolve_instance_namespace,
@@ -60,8 +64,29 @@ from zhizhi_platform.llm import (
     ZhizhiLLMAdminService,
 )
 from zhizhi_platform.llm.adapters.mysql import MysqlLLMAdminRepository
+from zhizhi_platform.mcp import McpCatalogService, McpRemoteClient, McpRepository
+from zhizhi_platform.mcp.service import McpBackgroundScanner
+from zhizhi_platform.platform_config import PlatformConfigRepository
+from zhizhi_platform.prompt_management.presets import seed_prompt_presets
+from zhizhi_platform.prompt_management.repository import PromptRepository
+from zhizhi_platform.resource_access import ResourceAccessRepository, ResourceGrantAdminService
+from zhizhi_platform.runtime_monitor import (
+    HEARTBEAT_INTERVAL_SECONDS,
+    RuntimeInstanceMetrics,
+    RuntimeMonitorReporter,
+    RuntimeMonitorRepository,
+    collect_blocking_lanes,
+    collect_db_pool_metrics,
+    collect_event_loop_metrics,
+    collect_http_io_metrics,
+    collect_logging_queue_metrics,
+    collect_mcp_pool_metrics,
+    collect_mcp_response_budget,
+    collect_process_metrics,
+)
 from zhizhi_platform.scene import SceneGitAdminService
 from zhizhi_platform.schema import ensure_schema
+from zhizhi_platform.turn_feedback import seed_turn_feedback_options
 from zhizhi_platform.workspace import (
     FilesystemManagedWorkspaceRepository,
     MysqlBackgroundJobRepository,
@@ -102,11 +127,24 @@ class ZhizhiAdminApiRuntime:
         self.llm_service: ZhizhiLLMAdminService | None = None
         self.data_source_service: DataSourceAdminService | None = None
         self.data_mcp_client: DataMcpClient | None = None
+        self.prompts: PromptRepository | None = None
+        self.mcp_remote_client: McpRemoteClient | None = None
+        self.mcp_service: McpCatalogService | None = None
+        self.resource_grant_service: ResourceGrantAdminService | None = None
+        self.agent_service: AgentAdminService | None = None
+        self.platform_config_repository: PlatformConfigRepository | None = None
+        self.runtime_monitor_repository: RuntimeMonitorRepository | None = None
+        self._mcp_scanner: McpBackgroundScanner | None = None
+        self._monitor_reporter: RuntimeMonitorReporter | None = None
+        self._app_state: Any = None
         self.skill_service: ZhizhiAssetAdminService | None = None
         self.scene_service: ZhizhiAssetAdminService | None = None
         self.audit_writer: AdminAuditWriter | None = None
         self._previous_filesystem_scan_recorder: FilesystemScanRecorder | None = None
         self._started = False
+
+    def attach_app_state(self, app_state: Any) -> None:
+        self._app_state = app_state
 
     @property
     def password_transport(self) -> RsaPasswordTransport | None:
@@ -192,6 +230,8 @@ class ZhizhiAdminApiRuntime:
         ):
             raise RuntimeError("Admin API authentication dependencies were not initialized.")
         await seed_admin_security(sessions)
+        await seed_prompt_presets(sessions)
+        await seed_turn_feedback_options(sessions)
         self.bootstrap_service = AdminBootstrapService(
             sessions,
             self.password_transport,
@@ -253,6 +293,31 @@ class ZhizhiAdminApiRuntime:
             settings.storage_encryption.key,
         )
         self.data_mcp_client = DataMcpClient(settings.data_mcp)
+        self.prompts = PromptRepository(sessions)
+        self.mcp_remote_client = McpRemoteClient(
+            ConfiguredJsonSecretCipher(
+                settings.storage_encryption.key,
+                setting_name="storage_encryption.key",
+            )
+        )
+        self.mcp_service = McpCatalogService(
+            McpRepository(sessions),
+            self.mcp_remote_client,
+            audit=self.audit_writer,
+        )
+        resource_access_repo = ResourceAccessRepository(sessions)
+        self.resource_grant_service = ResourceGrantAdminService(
+            sessions,
+            resource_access_repo,
+            audit=self.audit_writer,
+        )
+        self.agent_service = AgentAdminService(
+            sessions,
+            resource_access_repo,
+            audit=self.audit_writer,
+        )
+        self.platform_config_repository = PlatformConfigRepository(sessions)
+        self.runtime_monitor_repository = RuntimeMonitorRepository(sessions)
         if settings.workspace.storage_root.strip():
             workspace_root = resolve_workspace_storage_root(
                 settings.workspace.storage_root, self.bootstrap.project_home
@@ -304,9 +369,65 @@ class ZhizhiAdminApiRuntime:
             )
         self._previous_filesystem_scan_recorder = install_zhizhi_filesystem_metrics()
         self._started = True
+        self._mcp_scanner = McpBackgroundScanner(
+            self.mcp_service,
+            config_loader=self.platform_config_repository.load,
+        )
+        await self._mcp_scanner.start()
+        self._monitor_reporter = RuntimeMonitorReporter(
+            sessions,
+            service_name="admin-api",
+            metrics_provider=self._collect_monitor_metrics,
+            readiness_provider=self.readiness_snapshot,
+            db_engine=engine,
+            interval_seconds=HEARTBEAT_INTERVAL_SECONDS,
+        )
+        await self._monitor_reporter.start()
+
+    async def _collect_monitor_metrics(self) -> RuntimeInstanceMetrics:
+        started_mono = (
+            self._monitor_reporter.started_monotonic if self._monitor_reporter is not None else 0.0
+        )
+        settings = self.settings
+        http_io, memory_budgets = (
+            await collect_http_io_metrics(
+                self._app_state,
+                upload_settings=settings.blocking_io.upload,
+                download_settings=settings.blocking_io.download,
+            )
+            if settings is not None
+            else ({}, {})
+        )
+        mcp_budget = collect_mcp_response_budget(self.mcp_remote_client)
+        if mcp_budget is not None:
+            memory_budgets["mcp_response"] = mcp_budget
+        outbound_pools = {}
+        if self.mcp_remote_client is not None:
+            outbound_pools["mcp_remote"] = collect_mcp_pool_metrics(self.mcp_remote_client)
+        return RuntimeInstanceMetrics(
+            process=collect_process_metrics(started_mono),
+            event_loop=collect_event_loop_metrics(
+                self._http.event_loop_lag_snapshot() if self._http is not None else None
+            ),
+            db_pool=collect_db_pool_metrics(
+                self._database.engine if self._database is not None else None,
+                settings.db if settings is not None else None,
+            ),
+            blocking_lanes=collect_blocking_lanes(include_filesystem=True),
+            logging_queue=collect_logging_queue_metrics(),
+            memory_budgets=memory_budgets,
+            http_io=http_io,
+            outbound_http_pools=outbound_pools,
+        )
 
     async def shutdown(self) -> None:
         self._started = False
+        if self._mcp_scanner is not None:
+            await self._mcp_scanner.stop()
+            self._mcp_scanner = None
+        if self._monitor_reporter is not None:
+            await self._monitor_reporter.stop()
+            self._monitor_reporter = None
         previous_recorder = self._previous_filesystem_scan_recorder
         self._previous_filesystem_scan_recorder = None
         if previous_recorder is not None:
@@ -323,6 +444,15 @@ class ZhizhiAdminApiRuntime:
         if self.data_mcp_client is not None:
             await self.data_mcp_client.close()
             self.data_mcp_client = None
+        self.prompts = None
+        self.mcp_service = None
+        self.resource_grant_service = None
+        self.agent_service = None
+        self.platform_config_repository = None
+        self.runtime_monitor_repository = None
+        if self.mcp_remote_client is not None:
+            await self.mcp_remote_client.aclose()
+            self.mcp_remote_client = None
         self.skill_service = None
         self.scene_service = None
         self.audit_writer = None

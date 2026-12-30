@@ -214,42 +214,49 @@ class ZhizhiAssetAdminService:
     ) -> dict[str, object]:
         hydrated = await self._authorize(session_user, scope, edit=True)
         asset_name = self._validate_name(name)
-        await self._require_name_available(hydrated, asset_name)
         root = self._root(asset_name)
-        if await self._repository.resolve_managed_path_async(hydrated, root) is not None:
-            raise ApplicationError(ApplicationErrorKind.CONFLICT, "Asset directory already exists.")
-        await self._repository.create_directory_async(hydrated, root)
         descriptor: dict[str, object] = {}
         content_hash = ""
+        validated_content = content
         if self.kind == "skill":
-            content, manifest = validated_asset_skill_content(
+            validated_content, manifest = validated_asset_skill_content(
                 content,
                 name=asset_name,
                 description=description,
             )
             descriptor = manifest.frontmatter.model_dump(mode="json")
             content_hash = manifest.content_hash
-            await self._repository.write_file(hydrated, self._main_file_name(asset_name), content)
-        asset = SharedAsset(
-            asset_key=f"{self.kind}_{uuid4().hex}",
-            kind=self.kind,
-            name=asset_name,
-            description=description,
-            status=status,
-            content_hash=content_hash,
-            descriptor=descriptor,
-            required_skill_asset_key=required_skill_asset_key,
-            recommended_skill_asset_keys=recommended_skill_asset_keys,
-            source=source,
-            created_by_admin_user_id=session_user.user.id,
-            updated_by_admin_user_id=session_user.user.id,
-            **_exact_scope(hydrated),
-        )
-        try:
-            saved = await self._assets.save(asset)
-        except Exception:
-            await self._repository.delete_path_async(hydrated, root, recursive=True)
-            raise
+        async with self._repository.serialize_mutation(hydrated):
+            await self._require_name_available(hydrated, asset_name)
+            if await self._repository.resolve_managed_path_async(hydrated, root) is not None:
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT, "Asset directory already exists."
+                )
+            await self._repository.create_directory_async(hydrated, root)
+            try:
+                if self.kind == "skill":
+                    await self._repository.write_file(
+                        hydrated, self._main_file_name(asset_name), validated_content
+                    )
+                asset = SharedAsset(
+                    asset_key=f"{self.kind}_{uuid4().hex}",
+                    kind=self.kind,
+                    name=asset_name,
+                    description=description,
+                    status=status,
+                    content_hash=content_hash,
+                    descriptor=descriptor,
+                    required_skill_asset_key=required_skill_asset_key,
+                    recommended_skill_asset_keys=recommended_skill_asset_keys,
+                    source=source,
+                    created_by_admin_user_id=session_user.user.id,
+                    updated_by_admin_user_id=session_user.user.id,
+                    **_exact_scope(hydrated),
+                )
+                saved = await self._assets.save(asset)
+            except Exception:
+                await self._repository.delete_path_async(hydrated, root, recursive=True)
+                raise
         return await self._detail(hydrated, saved)
 
     async def update_asset(
@@ -269,56 +276,75 @@ class ZhizhiAssetAdminService:
         hydrated, current = await self._asset_context(session_user, scope, asset_key, edit=True)
         next_name = self._validate_name(name if name is not None else current.name)
         if next_name != current.name:
+            if self.kind == "scene" and current.source == "git":
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT,
+                    "Git-backed Scene cannot be renamed.",
+                )
             await self._require_name_available(hydrated, next_name)
-            await self._repository.move_path_async(
-                hydrated,
-                self._root(current.name),
-                self._root(next_name),
-            )
         next_description = description if description is not None else current.description
         descriptor = dict(current.descriptor)
         content_hash = current.content_hash
+        normalized_skill_content: str | None = None
         if self.kind == "skill" and content is not None:
-            normalized, manifest = validated_asset_skill_content(
+            normalized_skill_content, manifest = validated_asset_skill_content(
                 content,
                 name=next_name,
                 description=next_description,
             )
-            file = await self._repository.write_file(  # noqa
-                hydrated,
-                self._main_file_name(next_name),
-                normalized,
-            )
-            del file
             descriptor = manifest.frontmatter.model_dump(mode="json")
             content_hash = manifest.content_hash
-        saved = await self._assets.save(
-            current.model_copy(
-                update={
-                    "name": next_name,
-                    "description": next_description,
-                    "status": status if status is not None else current.status,
-                    "source": (
-                        "git"
-                        if self.kind == "scene" and current.source == "git"
-                        else source if source is not None else current.source
-                    ),
-                    "descriptor": descriptor,
-                    "content_hash": content_hash,
-                    "required_skill_asset_key": (
-                        required_skill_asset_key
-                        if required_skill_asset_key is not None
-                        else current.required_skill_asset_key
-                    ),
-                    "recommended_skill_asset_keys": (
-                        recommended_skill_asset_keys
-                        if recommended_skill_asset_keys is not None
-                        else current.recommended_skill_asset_keys
-                    ),
-                    "updated_by_admin_user_id": session_user.user.id,
-                }
-            )
+        current_target = await managed_asset_mutation_path(
+            self._repository, hydrated, self._root(current.name)
         )
+        next_target = await managed_asset_mutation_path(
+            self._repository, hydrated, self._root(next_name)
+        )
+        async with restore_directory_on_error(
+            current_target,
+            cleanup_paths=((next_target,) if next_name != current.name else ()),
+            mutation_lock=self._repository.serialize_mutation(hydrated),
+        ):
+            if next_name != current.name:
+                await self._repository.move_path_async(
+                    hydrated,
+                    self._root(current.name),
+                    self._root(next_name),
+                )
+            if normalized_skill_content is not None:
+                file = await self._repository.write_file(  # noqa
+                    hydrated,
+                    self._main_file_name(next_name),
+                    normalized_skill_content,
+                )
+                del file
+            saved = await self._assets.save(
+                current.model_copy(
+                    update={
+                        "name": next_name,
+                        "description": next_description,
+                        "status": status if status is not None else current.status,
+                        "source": (
+                            "git"
+                            if self.kind == "scene" and current.source == "git"
+                            else source if source is not None else current.source
+                        ),
+                        "descriptor": descriptor,
+                        "content_hash": content_hash,
+                        "required_skill_asset_key": (
+                            required_skill_asset_key
+                            if required_skill_asset_key is not None
+                            else current.required_skill_asset_key
+                        ),
+                        "recommended_skill_asset_keys": (
+                            recommended_skill_asset_keys
+                            if recommended_skill_asset_keys is not None
+                            else current.recommended_skill_asset_keys
+                        ),
+                        "updated_by_admin_user_id": session_user.user.id,
+                    }
+                )
+            )
         return await self._detail(hydrated, saved)
 
     async def delete_asset(
@@ -328,25 +354,32 @@ class ZhizhiAssetAdminService:
         asset_key: str,
     ) -> None:
         hydrated, current = await self._asset_context(session_user, scope, asset_key, edit=True)
-        await self._repository.delete_path_async(
-            hydrated,
-            self._root(current.name),
-            recursive=True,
+        target_path = await managed_asset_mutation_path(
+            self._repository, hydrated, self._root(current.name)
         )
-        if current.source == "git":
-            await self._require_scene_git_service().delete_config(
-                session_user,
-                scope,
-                asset_key,
+        async with restore_directory_on_error(
+            target_path,
+            mutation_lock=self._repository.serialize_mutation(hydrated),
+        ):
+            await self._repository.delete_path_async(
+                hydrated,
+                self._root(current.name),
+                recursive=True,
             )
-        await self._assets.save(
-            current.model_copy(
-                update={
-                    "status": "deleted",
-                    "updated_by_admin_user_id": session_user.user.id,
-                }
+            if current.source == "git":
+                await self._require_scene_git_service().delete_config(
+                    session_user,
+                    scope,
+                    asset_key,
+                )
+            await self._assets.save(
+                current.model_copy(
+                    update={
+                        "status": "deleted",
+                        "updated_by_admin_user_id": session_user.user.id,
+                    }
+                )
             )
-        )
 
     async def list_entries(
         self,
@@ -388,18 +421,31 @@ class ZhizhiAssetAdminService:
     ) -> dict[str, object]:
         hydrated = await self._authorize(session_user, scope, edit=True)
         self._require_mutable_file_path(path)
-        target, root = await self._file_target(hydrated, scene_id, path)
-        try:
-            file = await self._repository.write_file(
-                hydrated,
-                target,
-                content,
-                expected_version=expected_version,
-            )
-        except ConflictError as exc:
-            raise ApplicationError(ApplicationErrorKind.CONFLICT, str(exc)) from exc
-        if self.kind == "skill" and target.endswith("/SKILL.md"):
-            await self._sync_skill_manifest(hydrated, target, content, session_user.user.id)
+        target, root = await self._file_target(hydrated, scene_id, path, write=True)
+        prepared_manifest = self._prepare_skill_manifest(target, content)
+        existing_skill = (
+            await self._require_skill_by_name(hydrated, prepared_manifest[0])
+            if prepared_manifest is not None
+            else None
+        )
+        async with self._repository.serialize_mutation(hydrated):
+            try:
+                file = await self._repository.write_file(
+                    hydrated,
+                    target,
+                    content,
+                    expected_version=expected_version,
+                )
+            except ConflictError as exc:
+                raise ApplicationError(ApplicationErrorKind.CONFLICT, str(exc)) from exc
+            if prepared_manifest is not None and existing_skill is not None:
+                await self._apply_skill_manifest(
+                    hydrated,
+                    prepared_manifest[0],
+                    prepared_manifest[1],
+                    session_user.user.id,
+                    current=existing_skill,
+                )
         return self._entry(root, file.model_dump(mode="json"))
 
     async def resolve_download(
@@ -432,9 +478,9 @@ class ZhizhiAssetAdminService:
             )
         hydrated = await self._authorize(session_user, scope, edit=True)
         self._require_mutable_file_path(path)
-        target, root = await self._file_target(hydrated, scene_id, path)
-        entry = await self._repository.replace_file_bytes_async(hydrated, target, content)
-        if self.kind == "skill" and target.endswith("/SKILL.md"):
+        target, root = await self._file_target(hydrated, scene_id, path, write=True)
+        prepared_manifest = None
+        if self.kind == "skill" and self._is_skill_main_file(target):
             try:
                 text = content.decode("utf-8")
             except UnicodeDecodeError as exc:
@@ -442,7 +488,22 @@ class ZhizhiAssetAdminService:
                     ApplicationErrorKind.INVALID_INPUT,
                     "SKILL.md must be UTF-8 text.",
                 ) from exc
-            await self._sync_skill_manifest(hydrated, target, text, session_user.user.id)
+            prepared_manifest = self._prepare_skill_manifest(target, text)
+        existing_skill = (
+            await self._require_skill_by_name(hydrated, prepared_manifest[0])
+            if prepared_manifest is not None
+            else None
+        )
+        async with self._repository.serialize_mutation(hydrated):
+            entry = await self._repository.replace_file_bytes_async(hydrated, target, content)
+            if prepared_manifest is not None and existing_skill is not None:
+                await self._apply_skill_manifest(
+                    hydrated,
+                    prepared_manifest[0],
+                    prepared_manifest[1],
+                    session_user.user.id,
+                    current=existing_skill,
+                )
         return self._entry(root, entry.model_dump(mode="json"))
 
     async def create_directory(
@@ -455,7 +516,7 @@ class ZhizhiAssetAdminService:
     ) -> None:
         hydrated = await self._authorize(session_user, scope, edit=True)
         self._require_mutable_file_path(path)
-        target, _ = await self._file_target(hydrated, scene_id, path)
+        target, _ = await self._file_target(hydrated, scene_id, path, write=True)
         await self._repository.create_directory_async(hydrated, target)
 
     async def move_path(
@@ -470,8 +531,15 @@ class ZhizhiAssetAdminService:
         hydrated = await self._authorize(session_user, scope, edit=True)
         self._require_mutable_file_path(src_path)
         self._require_mutable_file_path(dst_path)
-        source, _ = await self._file_target(hydrated, scene_id, src_path)
-        target, _ = await self._file_target(hydrated, scene_id, dst_path)
+        source, _ = await self._file_target(hydrated, scene_id, src_path, write=True)
+        target, _ = await self._file_target(hydrated, scene_id, dst_path, write=True)
+        if self.kind == "skill" and (
+            self._is_skill_main_file(source) or self._is_skill_main_file(target)
+        ):
+            raise ApplicationError(
+                ApplicationErrorKind.INVALID_INPUT,
+                "SKILL.md cannot be moved or overwritten directly.",
+            )
         await self._repository.move_path_async(hydrated, source, target)
 
     async def delete_path(
@@ -485,7 +553,12 @@ class ZhizhiAssetAdminService:
     ) -> None:
         hydrated = await self._authorize(session_user, scope, edit=True)
         self._require_mutable_file_path(path)
-        target, _ = await self._file_target(hydrated, scene_id, path)
+        target, _ = await self._file_target(hydrated, scene_id, path, write=True)
+        if self.kind == "skill" and self._is_skill_main_file(target):
+            raise ApplicationError(
+                ApplicationErrorKind.INVALID_INPUT,
+                "SKILL.md cannot be deleted directly.",
+            )
         await self._repository.delete_path_async(hydrated, target, recursive=recursive)
 
     async def create_asset_from_package(
@@ -560,6 +633,7 @@ class ZhizhiAssetAdminService:
         content: PackageContent,
     ) -> dict[str, object]:
         hydrated, asset = await self._asset_context(session_user, scope, asset_key, edit=True)
+        self._require_writable_scene(asset)
         if await package_content_size_async(content) > self.max_package_bytes:
             raise ApplicationError(
                 ApplicationErrorKind.PAYLOAD_TOO_LARGE, "Asset package is too large."
@@ -629,7 +703,8 @@ class ZhizhiAssetAdminService:
         hydrated = await self._authorize(session_user, scope, edit=True)
         self._require_mutable_file_path(path)
         target = normalize_skill_path(path, allow_root=False)
-        return await self._replace_directory_package(hydrated, target, content)
+        async with self._repository.serialize_mutation(hydrated):
+            return await self._replace_directory_package(hydrated, target, content)
 
     async def replace_directory_package(
         self,
@@ -642,8 +717,9 @@ class ZhizhiAssetAdminService:
     ) -> dict[str, object]:
         hydrated = await self._authorize(session_user, scope, edit=True)
         self._require_mutable_file_path(path)
-        target, root = await self._file_target(hydrated, scene_id, path)
-        entry = await self._replace_directory_package(hydrated, target, content)
+        target, root = await self._file_target(hydrated, scene_id, path, write=True)
+        async with self._repository.serialize_mutation(hydrated):
+            entry = await self._replace_directory_package(hydrated, target, content)
         return self._entry(root, entry)
 
     async def _replace_directory_package(
@@ -739,14 +815,72 @@ class ZhizhiAssetAdminService:
         scope: AdminScopeRef,
         asset_key: str,
         path: str,
+        *,
+        write: bool = False,
     ) -> tuple[str, str]:
         if self.kind == "skill":
             target = normalize_skill_path(path, allow_root=True)
             return target, ""
         asset = await self._require_asset(scope, asset_key)
+        if write:
+            self._require_writable_scene(asset)
         root = self._root(asset.name)
         child = _safe_relative(path, allow_empty=True)
         return (root if not child else f"{root}/{child}"), root
+
+    def _require_writable_scene(self, asset: SharedAsset) -> None:
+        if self.kind == "scene" and asset.source == "git":
+            raise ApplicationError(
+                ApplicationErrorKind.CONFLICT,
+                "Git-backed Scene content is read-only.",
+            )
+
+    @staticmethod
+    def _is_skill_main_file(path: str) -> bool:
+        parts = PurePosixPath(path).parts
+        return len(parts) == 3 and parts[0] == ".skills" and parts[2] == "SKILL.md"
+
+    def _prepare_skill_manifest(
+        self,
+        path: str,
+        content: str,
+    ) -> tuple[str, object] | None:
+        if self.kind != "skill" or not self._is_skill_main_file(path):
+            return None
+        parts = PurePosixPath(path).parts
+        try:
+            manifest = SkillManifestSynchronizer.prepare(content, expected_name=parts[1])
+        except ValueError as exc:
+            raise ApplicationError(ApplicationErrorKind.INVALID_INPUT, str(exc)) from exc
+        return parts[1], manifest
+
+    async def _require_skill_by_name(self, scope: AdminScopeRef, skill_name: str) -> SharedAsset:
+        assets = await self._assets.list_exact(kind="skill", **_exact_scope(scope))
+        current = next((asset for asset in assets if asset.name == skill_name), None)
+        if current is None:
+            raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "Skill metadata does not exist.")
+        return current
+
+    async def _apply_skill_manifest(
+        self,
+        scope: AdminScopeRef,
+        skill_name: str,
+        manifest: object,
+        admin_user_id: str,
+        *,
+        current: SharedAsset | None = None,
+    ) -> None:
+        target_asset = current or await self._require_skill_by_name(scope, skill_name)
+        await self._assets.save(
+            target_asset.model_copy(
+                update={
+                    "description": manifest.descriptor.description,  # type: ignore[attr-defined]
+                    "descriptor": manifest.frontmatter.model_dump(mode="json"),  # type: ignore[attr-defined]
+                    "content_hash": manifest.content_hash,  # type: ignore[attr-defined]
+                    "updated_by_admin_user_id": admin_user_id,
+                }
+            )
+        )
 
     async def _sync_skill_manifest(
         self,
@@ -755,24 +889,10 @@ class ZhizhiAssetAdminService:
         content: str,
         admin_user_id: str,
     ) -> None:
-        parts = PurePosixPath(path).parts
-        if len(parts) != 3 or parts[0] != ".skills" or parts[2] != "SKILL.md":
+        prepared = self._prepare_skill_manifest(path, content)
+        if prepared is None:
             return
-        manifest = SkillManifestSynchronizer.prepare(content, expected_name=parts[1])
-        assets = await self._assets.list_exact(kind="skill", **_exact_scope(scope))
-        current = next((asset for asset in assets if asset.name == parts[1]), None)
-        if current is None:
-            raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "Skill metadata does not exist.")
-        await self._assets.save(
-            current.model_copy(
-                update={
-                    "description": manifest.descriptor.description,
-                    "descriptor": manifest.frontmatter.model_dump(mode="json"),
-                    "content_hash": manifest.content_hash,
-                    "updated_by_admin_user_id": admin_user_id,
-                }
-            )
-        )
+        await self._apply_skill_manifest(scope, prepared[0], prepared[1], admin_user_id)
 
     def _validate_name(self, name: str) -> str:
         return validate_skill_name(name) if self.kind == "skill" else validate_scene_name(name)

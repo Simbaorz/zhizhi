@@ -370,6 +370,19 @@ async def _hydrate_and_validate_scopes(
                 ApplicationErrorKind.INVALID_INPUT,
                 "Scope tenant must match member tenant.",
             )
+        if not scope.scope_tenant_storage_key:
+            raise ApplicationError(
+                ApplicationErrorKind.INVALID_INPUT,
+                "Tenant does not exist or is inactive.",
+            )
+        if (
+            scope.scope_type is AdminScopeType.ORGANIZATION_UNIT
+            and not scope.scope_organization_path
+        ):
+            raise ApplicationError(
+                ApplicationErrorKind.INVALID_INPUT,
+                "Organization unit does not exist or is inactive.",
+            )
     return _validate_scope_combination(hydrated)
 
 

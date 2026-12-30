@@ -3,13 +3,58 @@ export interface AgentSession {
 }
 
 export interface SlashTarget {
-  kind: "skill" | "scene";
+  kind: "skill" | "scene" | "subagent";
   asset_key: string;
   name: string;
 }
 
 export interface SlashCandidate extends SlashTarget {
   description: string;
+}
+
+export interface SubAgentSummary {
+  agent_key: string;
+  name: string;
+  description: string;
+}
+
+export interface AvailableAgentView {
+  agent_id: string;
+  agent_key: string;
+  name: string;
+  description: string;
+  is_default: boolean;
+  subagents: SubAgentSummary[];
+  show_scene: boolean;
+  show_skill: boolean;
+  show_subagent: boolean;
+}
+
+export interface AvailableAgentsResponse {
+  default_agent_key: string;
+  items: AvailableAgentView[];
+}
+
+export interface FeedbackOption {
+  label: string;
+  description: string;
+}
+
+export interface TurnFeedbackOptions {
+  error_types: FeedbackOption[];
+  max_error_types: number;
+  max_error_type_length: number;
+  max_correction_length: number;
+}
+
+export interface TurnFeedbackRecord {
+  id: string;
+  conversation_id: string;
+  run_id: string;
+  rating: "up" | "down";
+  error_types: string[];
+  correction_text: string;
+  create_time: string;
 }
 
 export interface ChatCapabilities {
@@ -37,7 +82,8 @@ export type MessageKind =
   | "tool_result"
   | "ask"
   | "error"
-  | "memory_compaction";
+  | "memory_compaction"
+  | "image_analysis";
 
 export interface ChatMessage {
   message_id: string;
@@ -60,6 +106,9 @@ export interface MessagePage {
   next_before_sequence: number | null;
   run_state: string | null;
   pending_ask: Record<string, unknown> | null;
+  agent_key?: string;
+  agent_name?: string;
+  feedback_by_run?: Record<string, TurnFeedbackRecord>;
 }
 
 export interface ConversationState {

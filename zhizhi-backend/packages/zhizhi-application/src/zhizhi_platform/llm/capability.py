@@ -107,6 +107,7 @@ class ZhizhiModelCapabilityBuilder:
                 context_window=runtime_config.context_window,
                 max_output_tokens=max_output_tokens,
             ),
+            model_config_id=config.config_id,
         )
 
 

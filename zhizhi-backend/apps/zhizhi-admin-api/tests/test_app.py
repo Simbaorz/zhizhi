@@ -172,6 +172,34 @@ def test_admin_app_owns_a_started_runtime_and_health_contract(tmp_path: Path) ->
         "/api/admin/skills/package",
         "/api/admin/skills/{skill_asset_key}",
         "/api/admin/skills/{skill_asset_key}/package",
+        "/api/admin/mcp",
+        "/api/admin/mcp/servers",
+        "/api/admin/mcp/servers/{server_id}",
+        "/api/admin/mcp/servers/{server_id}/sync",
+        "/api/admin/mcp/servers/{server_id}/variables",
+        "/api/admin/mcp/tools/{tool_id}",
+        "/api/admin/prompts",
+        "/api/admin/prompts/catalog",
+        "/api/admin/prompts/groups",
+        "/api/admin/prompts/groups/{group_id}",
+        "/api/admin/prompts/fragments",
+        "/api/admin/prompts/fragments/{fragment_id}",
+        "/api/admin/prompts/templates",
+        "/api/admin/prompts/templates/{prompt_id}",
+        "/api/admin/prompts/preview",
+        "/api/admin/resource-grants",
+        "/api/admin/resource-grants/list",
+        "/api/admin/resource-grants/tree",
+        "/api/admin/variables",
+        "/api/admin/variables/{key}",
+        "/api/admin/agents",
+        "/api/admin/agents/list",
+        "/api/admin/agents/default",
+        "/api/admin/agents/{agent_id}",
+        "/api/admin/agents/{agent_id}/clone",
+        "/api/admin/agents/{agent_id}/preview-prompt",
+        "/api/admin/global-config",
+        "/api/admin/runtime-monitor",
     }
 
     engine = create_engine(f"sqlite:///{tmp_path / 'zhizhi.db'}")
@@ -453,6 +481,50 @@ def _app_with_password_transport(tmp_path: Path):
         ),
     )
     return create_admin_app(bootstrap=bootstrap, runtime=runtime)
+
+
+async def test_admin_runtime_collects_and_reports_full_monitor_metrics(tmp_path: Path) -> None:
+    bootstrap = BootstrapSettings(PROJECT_HOME=tmp_path)
+    runtime = ZhizhiAdminApiRuntime(bootstrap, settings=AdminApiSettings())
+    app = create_admin_app(bootstrap=bootstrap, runtime=runtime)
+
+    await runtime.startup()
+    try:
+        metrics = await runtime._collect_monitor_metrics()
+        assert metrics.event_loop is not None
+        assert metrics.db_pool is not None
+        assert {"cpu", "external", "file_interactive", "file_bulk"} <= set(metrics.blocking_lanes)
+        assert {"upload_ingress", "download_egress", "download_open_files"} <= set(metrics.http_io)
+        assert {"upload_buffer", "download_media", "mcp_response"} <= set(metrics.memory_budgets)
+        assert "mcp_remote" in metrics.outbound_http_pools
+
+        assert runtime.runtime_monitor_repository is not None
+        overview = await runtime.runtime_monitor_repository.overview()
+        admin_role = next(svc for svc in overview.services if svc.role == "admin-api")
+        assert admin_role.online_instances == 1
+        assert admin_role.aggregated.db_pool is not None
+        assert "upload_ingress" in admin_role.aggregated.http_io
+        assert "mcp_response" in admin_role.aggregated.memory_budgets
+        assert "mcp_remote" in admin_role.aggregated.outbound_http_pools
+        assert runtime._app_state is app.state
+    finally:
+        await runtime.shutdown()
+
+
+def test_default_agent_route_precedes_agent_id_route(tmp_path: Path) -> None:
+    bootstrap = BootstrapSettings(PROJECT_HOME=tmp_path)
+    runtime = ZhizhiAdminApiRuntime(bootstrap, settings=AdminApiSettings())
+    app = create_admin_app(bootstrap=bootstrap, runtime=runtime)
+    put_agent_paths = [
+        route.path
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        and "PUT" in route.methods
+        and route.path.startswith("/api/admin/agents/")
+    ]
+    assert put_agent_paths.index("/api/admin/agents/default") < put_agent_paths.index(
+        "/api/admin/agents/{agent_id}"
+    )
 
 
 def _contract_hash(openapi: dict[str, object], prefix: str) -> str:

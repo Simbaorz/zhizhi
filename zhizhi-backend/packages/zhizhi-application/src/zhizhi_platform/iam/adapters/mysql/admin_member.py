@@ -6,8 +6,10 @@ from collections.abc import Callable, Sequence
 from typing import cast
 
 from sqlalchemy import and_, case, delete, exists, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gewu_core.errors import ApplicationError, ApplicationErrorKind
 from zhizhi_platform.iam.adapters.mysql.models import (
     AdminPermissionModel,
     AdminRoleModel,
@@ -16,6 +18,8 @@ from zhizhi_platform.iam.adapters.mysql.models import (
     AdminTenantRoleModel,
     AdminTenantScopeModel,
     AdminUserModel,
+    OrganizationUnitModel,
+    TenantModel,
 )
 from zhizhi_platform.iam.catalog import project_complete_catalog
 from zhizhi_platform.iam.models import (
@@ -29,6 +33,7 @@ from zhizhi_platform.iam.models import (
     AdminTenantRole,
     AdminTenantScope,
     AdminUser,
+    OrganizationUnitRef,
 )
 
 SessionFactory = Callable[[], AsyncSession]
@@ -62,12 +67,17 @@ class MysqlAdminTenantMemberRepository:
                 AdminTenantMemberModel.admin_user_id == admin_user_id
             )
             if active_only:
-                statement = statement.where(AdminTenantMemberModel.status == "active")
+                statement = statement.join(
+                    TenantModel, TenantModel.id == AdminTenantMemberModel.tenant_id
+                ).where(
+                    AdminTenantMemberModel.status == "active",
+                    TenantModel.status == "active",
+                )
             statement = statement.order_by(AdminTenantMemberModel.tenant_id.asc())
             if limit is not None:
                 statement = statement.limit(limit)
             rows = tuple(await session.scalars(statement))
-        return await self._hydrate(rows)
+        return await self._hydrate(rows, active_scopes_only=active_only)
 
     async def get(self, member_id: str) -> AdminTenantMember | None:
         """Return one tenant member with its complete authorization state."""
@@ -258,17 +268,24 @@ class MysqlAdminTenantMemberRepository:
                 updated_by_admin_user_id=user.updated_by_admin_user_id,
             )
             session.add(user_row)
-            await session.flush()
-            member_row = AdminTenantMemberModel(
-                admin_user_id=user_row.id,
-                tenant_id=member.tenant_id,
-                status=member.status,
-                scope_mode=str(member.scope_mode),
-                created_by_admin_user_id=member.created_by_admin_user_id,
-                updated_by_admin_user_id=member.updated_by_admin_user_id,
-            )
-            session.add(member_row)
-            await session.commit()
+            try:
+                await session.flush()
+                member_row = AdminTenantMemberModel(
+                    admin_user_id=user_row.id,
+                    tenant_id=member.tenant_id,
+                    status=member.status,
+                    scope_mode=str(member.scope_mode),
+                    created_by_admin_user_id=member.created_by_admin_user_id,
+                    updated_by_admin_user_id=member.updated_by_admin_user_id,
+                )
+                session.add(member_row)
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT,
+                    "Admin user or tenant membership already exists.",
+                ) from exc
             await session.refresh(user_row)
             await session.refresh(member_row)
         saved_member = await self.get(member_row.id)
@@ -335,6 +352,8 @@ class MysqlAdminTenantMemberRepository:
     async def _hydrate(
         self,
         members: Sequence[AdminTenantMemberModel],
+        *,
+        active_scopes_only: bool = False,
     ) -> tuple[AdminTenantMember, ...]:
         if not members:
             return ()
@@ -397,7 +416,10 @@ class MysqlAdminTenantMemberRepository:
                                 AdminPermissionModel,
                                 AdminPermissionModel.id == AdminRolePermissionModel.permission_id,
                             )
-                            .where(AdminRolePermissionModel.role_id.in_(role_ids))
+                            .where(
+                                AdminRolePermissionModel.role_id.in_(role_ids),
+                                AdminPermissionModel.status == "active",
+                            )
                             .order_by(
                                 AdminRolePermissionModel.role_id.asc(),
                                 AdminPermissionModel.permission_code.asc(),
@@ -414,6 +436,64 @@ class MysqlAdminTenantMemberRepository:
                 if role_ids
                 else []
             )
+            org_tenant_ids = tuple(
+                dict.fromkeys(
+                    member.tenant_id
+                    for member in members
+                    if any(
+                        scope.tenant_member_id == member.id
+                        and scope.scope_type == AdminScopeType.ORGANIZATION_UNIT.value
+                        for scope in scope_rows
+                    )
+                )
+            )
+            org_unit_rows = (
+                tuple(
+                    await session.scalars(
+                        select(OrganizationUnitModel).where(
+                            OrganizationUnitModel.tenant_id.in_(org_tenant_ids)
+                        )
+                    )
+                )
+                if org_tenant_ids
+                else ()
+            )
+        units_by_tenant: dict[str, dict[str, OrganizationUnitModel]] = {}
+        for unit_row in org_unit_rows:
+            units_by_tenant.setdefault(unit_row.tenant_id, {})[unit_row.id] = unit_row
+
+        def _org_path(
+            tenant_id: str,
+            unit_id: str,
+            *,
+            require_active: bool,
+        ) -> tuple[OrganizationUnitRef, ...]:
+            if not unit_id:
+                return ()
+            by_id = units_by_tenant.get(tenant_id, {})
+            chain: list[OrganizationUnitRef] = []
+            seen: set[str] = set()
+            current_id: str | None = unit_id
+            while current_id is not None:
+                if current_id in seen:
+                    return ()
+                seen.add(current_id)
+                node = by_id.get(current_id)
+                if node is None or (require_active and node.status != "active"):
+                    return ()
+                chain.append(
+                    OrganizationUnitRef(
+                        id=node.id,
+                        external_key=node.external_key,
+                        name=node.name,
+                        unit_type=node.unit_type,
+                        storage_key=node.storage_key,
+                    )
+                )
+                current_id = node.parent_id
+            chain.reverse()
+            return tuple(chain)
+
         roles = {row.id: _role(row) for row in role_models}
         permissions_by_role: dict[str, list[AdminPermission]] = {}
         for role_id, row in permission_rows:
@@ -434,14 +514,32 @@ class MysqlAdminTenantMemberRepository:
         tenant_by_member = {member.id: member.tenant_id for member in members}
         scopes_by_member: dict[str, list[AdminTenantScope]] = {}
         for row in scope_rows:
+            member_tenant_id = tenant_by_member[row.tenant_member_id]
+            scope_type = AdminScopeType(row.scope_type)
+            org_path = (
+                _org_path(
+                    member_tenant_id,
+                    row.scope_organization_unit_id,
+                    require_active=active_scopes_only,
+                )
+                if scope_type is AdminScopeType.ORGANIZATION_UNIT
+                else ()
+            )
+            if (
+                active_scopes_only
+                and scope_type is AdminScopeType.ORGANIZATION_UNIT
+                and not org_path
+            ):
+                continue
             scopes_by_member.setdefault(row.tenant_member_id, []).append(
                 AdminTenantScope(
                     id=row.id,
                     tenant_member_id=row.tenant_member_id,
                     scope=AdminScopeRef(
-                        scope_type=AdminScopeType(row.scope_type),
-                        scope_tenant_id=tenant_by_member[row.tenant_member_id],
+                        scope_type=scope_type,
+                        scope_tenant_id=member_tenant_id,
                         scope_organization_unit_id=row.scope_organization_unit_id,
+                        scope_organization_path=org_path,
                     ),
                     created_at=row.create_time,
                     updated_at=row.update_time,

@@ -148,11 +148,17 @@ async def test_image_upload_creates_workbench_conversation_and_can_be_reused_by_
         max_images_per_message=4,
     )
 
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef"
+        b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
     attachment = await service.upload_attachment(
         AgentUploadAttachmentCommand(
             **_context().model_dump(),
             request_id="request-image-1",
-            data=b"\x89PNG\r\n\x1a\nimage-data",
+            data=png_bytes,
         )
     )
     result = await service.start_turn(
@@ -166,7 +172,7 @@ async def test_image_upload_creates_workbench_conversation_and_can_be_reused_by_
     assert result == provider.conversation_id("conversation-1", "user-1", tenant_code="TENANT")
     stored = await store.get_active_attachment(attachment.attachment_id, attachment.owner)
     assert isinstance(stored, StoredAttachment)
-    assert await service.read_attachment_data(stored) == b"\x89PNG\r\n\x1a\nimage-data"
+    assert await service.read_attachment_data(stored) == png_bytes
 
 
 async def test_image_upload_rejects_model_without_vision_support() -> None:
@@ -192,7 +198,12 @@ async def test_image_upload_rejects_model_without_vision_support() -> None:
             AgentUploadAttachmentCommand(
                 **_context().model_dump(),
                 request_id="request-image-1",
-                data=b"\x89PNG\r\n\x1a\nimage-data",
+                data=(
+                b"\x89PNG\r\n\x1a\n"
+                b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+                b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef"
+                b"\x00\x00\x00\x00IEND\xaeB`\x82"
+            ),
             )
         )
 
@@ -236,7 +247,12 @@ async def test_attachment_cannot_be_reused_by_same_principal_in_another_tenant()
         AgentUploadAttachmentCommand(
             **_context().model_dump(),
             request_id="image-1",
-            data=b"\x89PNG\r\n\x1a\nimage-data",
+            data=(
+                b"\x89PNG\r\n\x1a\n"
+                b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+                b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef"
+                b"\x00\x00\x00\x00IEND\xaeB`\x82"
+            ),
         )
     )
     with pytest.raises(ApplicationError, match="does not exist"):
@@ -244,3 +260,70 @@ async def test_attachment_cannot_be_reused_by_same_principal_in_another_tenant()
             _context().model_copy(update={"tenant_code": "OTHER"}),
             attachment.attachment_id,
         )
+
+
+async def test_list_messages_and_subagent_messages_hide_system_and_meta_rows() -> None:
+    from gewu_agent_runtime.domain import MessageKind, NewConversationMessage
+    from gewu_agent_runtime.llm import MessageRole
+    from gewu_agent_runtime.runtime import RuntimeConversationSnapshot
+
+    store = InMemoryRuntimeStore()
+
+    class _InspectRuntime(_Runtime):
+        async def inspect_conversation(
+            self,
+            conversation_id: str,
+            principal: Any,
+            *,
+            resolve_expired_ask: bool = False,
+        ) -> RuntimeConversationSnapshot:
+            del principal, resolve_expired_ask
+            conv = await store.get_conversation(conversation_id)
+            assert conv is not None
+            return RuntimeConversationSnapshot(conversation=conv)
+
+    provider = ZhizhiRuntimeProvider(
+        subscriber_id="zhizhi",
+        scopes=_Scopes(),
+        capabilities=_UnusedCapabilities(),
+    )
+    service = AgentWorkbenchService(
+        runtime=cast(Any, _InspectRuntime()),
+        store=store,
+        provider=provider,
+        media=_Media(),
+    )
+    command = AgentTurnCommand(
+        conversation_id="conversation-1",
+        content="question",
+        request_id="request-filter",
+        tenant_code="TENANT",
+        active_organization_unit_id="team-id",
+        principal_id="user-1",
+        principal_type="user",
+    )
+    runtime_conv_id = await service.start_turn(command)
+
+    await store.append_messages(
+        runtime_conv_id,
+        [
+            NewConversationMessage(
+                role=MessageRole.SYSTEM,
+                kind=MessageKind.SYSTEM,
+                content="secret system prompt",
+            ),
+            NewConversationMessage(
+                role=MessageRole.SYSTEM,
+                kind=MessageKind.META,
+                content="internal meta context",
+            ),
+            NewConversationMessage(
+                role=MessageRole.USER,
+                kind=MessageKind.INPUT,
+                content="hello",
+            ),
+        ],
+    )
+    page = await service.list_messages(_context())
+    assert [msg.content for msg in page.messages] == ["hello"]
+    assert all(msg.kind not in {MessageKind.SYSTEM, MessageKind.META} for msg in page.messages)

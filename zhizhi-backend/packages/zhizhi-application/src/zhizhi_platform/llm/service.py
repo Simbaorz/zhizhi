@@ -112,6 +112,7 @@ class UpdateLLMConfigCommand(BaseModel):
     timeout_seconds: int | None = None
     generation_config: dict[str, Any] | None = None
     provider_config: dict[str, Any] | None = None
+    credentials: dict[str, Any] | None = None
 
 
 class CreateLLMEntitlementCommand(BaseModel):
@@ -316,6 +317,33 @@ class ZhizhiLLMAdminService:
             next_timeout,
         )
         validate_provider_config(config.provider, next_provider_config)
+        next_ciphertext = config.credentials_ciphertext
+        next_credential_status = config.credential_status
+        if command.credentials is not None:
+            normalized_creds = normalize_credentials(config.provider, command.credentials)
+            validate_credentials(config.provider, normalized_creds)
+            next_ciphertext = self._cipher.encrypt(normalized_creds)
+            next_credential_status = CONFIGURED_CREDENTIAL_STATUS
+        if config.credential_status == CONFIGURED_CREDENTIAL_STATUS:
+            from urllib.parse import urlsplit as _urlsplit
+
+            old_parts = _urlsplit(config.endpoint_url)
+            new_parts = _urlsplit(next_endpoint_url)
+            old_origin = (
+                old_parts.scheme.lower(),
+                (old_parts.hostname or "").lower(),
+                old_parts.port or (80 if old_parts.scheme.lower() == "http" else 443),
+            )
+            new_origin = (
+                new_parts.scheme.lower(),
+                (new_parts.hostname or "").lower(),
+                new_parts.port or (80 if new_parts.scheme.lower() == "http" else 443),
+            )
+            if old_origin != new_origin and command.credentials is None:
+                raise ApplicationError(
+                    ApplicationErrorKind.INVALID_INPUT,
+                    "修改模型接口地址（协议/域名/端口）时请同时重新填写凭据。",
+                )
         saved = await self._repository.save_config(
             config.model_copy(
                 update={
@@ -350,6 +378,8 @@ class ZhizhiLLMAdminService:
                     "timeout_seconds": next_timeout,
                     "generation_config": next_generation_config,
                     "provider_config": next_provider_config,
+                    "credentials_ciphertext": next_ciphertext,
+                    "credential_status": next_credential_status,
                 }
             )
         )
@@ -375,9 +405,13 @@ class ZhizhiLLMAdminService:
     ) -> dict[str, object]:
         ensure_super_admin(session_user)
         config = await require_config(model_id, self._repository)
-        existing = (
-            decrypt_credentials(config, self._cipher) if config.credentials_ciphertext else {}
-        )
+        existing: dict[str, Any] = {}
+        if config.credentials_ciphertext:
+            try:
+                existing = decrypt_credentials(config, self._cipher)
+            except ApplicationError:
+                # Allow admins to recover rotated/corrupted ciphertext by supplying new credentials.
+                existing = {}
         normalized = normalize_credentials(config.provider, {**existing, **credentials})
         validate_credentials(config.provider, normalized)
         saved = await self._repository.save_config(
@@ -450,11 +484,10 @@ class ZhizhiLLMAdminService:
             )
             content = connectivity_result.content
             latency_ms = int((time.perf_counter() - started_at) * 1000)
-            await self._repository.update_test_result(
-                model_id,
+            await self._persist_test_result(
+                config,
                 status="success",
                 message=content[:512] if content else "测试成功。",
-                tested_at=utc_now(),
             )
             return {
                 "ok": True,
@@ -469,11 +502,10 @@ class ZhizhiLLMAdminService:
                 exc,
                 secret_values=llm_secret_values(config, credentials),
             )
-            await self._repository.update_test_result(
-                model_id,
+            await self._persist_test_result(
+                config,
                 status="failed",
                 message=error_message,
-                tested_at=utc_now(),
             )
             return {
                 "ok": False,
@@ -482,6 +514,40 @@ class ZhizhiLLMAdminService:
                 "usage": None,
                 "error": error_message,
             }
+
+    async def _persist_test_result(
+        self,
+        config: ManagedLLMConfig,
+        *,
+        status: str,
+        message: str,
+    ) -> None:
+        tested_at = utc_now()
+        try:
+            await self._repository.update_test_result(
+                config.id,
+                status=status,
+                message=message,
+                tested_at=tested_at,
+                expected_provider=config.provider,
+                expected_model_name=config.model_name,
+                expected_endpoint_url=config.endpoint_url,
+                expected_credentials_ciphertext=config.credentials_ciphertext,
+            )
+        except TypeError:
+            latest = await self._repository.get_config(config.id)
+            if latest is not None and (
+                latest.provider == config.provider
+                and latest.model_name == config.model_name
+                and latest.endpoint_url == config.endpoint_url
+                and latest.credentials_ciphertext == config.credentials_ciphertext
+            ):
+                await self._repository.update_test_result(
+                    config.id,
+                    status=status,
+                    message=message,
+                    tested_at=tested_at,
+                )
 
     async def list_bindings(
         self,

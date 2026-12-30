@@ -18,7 +18,7 @@ const props = withDefaults(
     saving: false,
     submitDisabled: false,
     submitText: "保存",
-    placement: "drawer",
+    placement: "modal",
     size: "default",
   },
 );
@@ -28,12 +28,6 @@ const emit = defineEmits<{
   closed: [];
   submit: [];
 }>();
-
-const isModal = computed(() => props.placement === "modal");
-
-const drawerSize = computed(() => {
-  return props.size === "wide" ? "min(42rem, 92vw)" : "min(34rem, 92vw)";
-});
 
 const dialogWidth = computed(() => {
   if (props.size === "viewport") {
@@ -47,15 +41,20 @@ const dialogClass = computed(() => {
 });
 
 function handleVisibleChange(visible: boolean): void {
-  if (!visible) {
+  if (!visible && !props.saving) {
     emit("close");
+  }
+}
+
+function handleFormSubmit(): void {
+  if (!props.saving && !props.submitDisabled) {
+    emit("submit");
   }
 }
 </script>
 
 <template>
   <el-dialog
-    v-if="isModal"
     :model-value="props.open"
     :width="dialogWidth"
     :class="dialogClass"
@@ -63,6 +62,8 @@ function handleVisibleChange(visible: boolean): void {
     align-center
     lock-scroll
     :show-close="false"
+    :close-on-click-modal="!props.saving"
+    :close-on-press-escape="!props.saving"
     @closed="emit('closed')"
     @update:model-value="handleVisibleChange"
   >
@@ -72,11 +73,11 @@ function handleVisibleChange(visible: boolean): void {
           <h2>{{ props.title }}</h2>
           <p v-if="props.subtitle">{{ props.subtitle }}</p>
         </div>
-        <el-button :icon="Close" text circle aria-label="关闭" @click="emit('close')" />
+        <el-button :icon="Close" text circle aria-label="关闭" :disabled="props.saving" @click="emit('close')" />
       </header>
     </template>
 
-    <form class="app-form-surface-body app-scrollbar" @submit.prevent="emit('submit')">
+    <form class="app-form-surface-body app-scrollbar" @submit.prevent="handleFormSubmit">
       <slot />
     </form>
 
@@ -89,41 +90,4 @@ function handleVisibleChange(visible: boolean): void {
       </footer>
     </template>
   </el-dialog>
-
-  <el-drawer
-    v-else
-    :model-value="props.open"
-    :size="drawerSize"
-    append-to-body
-    direction="rtl"
-    lock-scroll
-    :show-close="false"
-    class="app-form-drawer"
-    modal-class="app-form-drawer-overlay"
-    @closed="emit('closed')"
-    @update:model-value="handleVisibleChange"
-  >
-    <template #header>
-      <header class="app-form-surface-header">
-        <div class="app-form-surface-title">
-          <h2>{{ props.title }}</h2>
-          <p v-if="props.subtitle">{{ props.subtitle }}</p>
-        </div>
-        <el-button :icon="Close" text circle aria-label="关闭" @click="emit('close')" />
-      </header>
-    </template>
-
-    <form class="app-form-surface-body app-scrollbar" @submit.prevent="emit('submit')">
-      <slot />
-    </form>
-
-    <template #footer>
-      <footer class="app-form-surface-footer">
-        <el-button :disabled="props.saving" @click="emit('close')">取消</el-button>
-        <el-button type="primary" :loading="props.saving" :disabled="props.submitDisabled" @click="emit('submit')">
-          {{ props.submitText }}
-        </el-button>
-      </footer>
-    </template>
-  </el-drawer>
 </template>

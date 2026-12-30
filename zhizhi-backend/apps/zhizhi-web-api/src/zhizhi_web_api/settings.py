@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 
 from gewu_core import StorageEncryptionSettings
 from gewu_core.config import SettingsModel
@@ -47,6 +47,16 @@ class AgentSettings(SettingsModel):
     image_encoded_in_flight_bytes: int = Field(default=256 * 1024 * 1024, ge=1)
     image_provider_payload_in_flight_bytes: int = Field(default=256 * 1024 * 1024, ge=1)
     image_admission_timeout_seconds: float = Field(default=2.0, gt=0)
+    agent_snapshot_refresh_interval_seconds: float = Field(default=300.0, ge=0.0)
+    runtime_monitor_interval_seconds: float = Field(default=5.0, ge=0.0)
+    service_auth_token: SecretStr = Field(default=SecretStr(""))
+
+    @model_validator(mode="after")
+    def reject_whitespace_service_token(self) -> "AgentSettings":
+        raw = self.service_auth_token.get_secret_value()
+        if raw and not raw.strip():
+            raise ValueError("agent.service_auth_token must not be whitespace-only.")
+        return self
 
 
 class WebApiSettings(HttpInfrastructureSettings):

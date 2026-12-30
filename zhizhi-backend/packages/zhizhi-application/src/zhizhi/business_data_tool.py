@@ -56,7 +56,6 @@ def build_business_data_tool(
     return Tool(
         name="query_business_data",
         category="data",
-        allow_parallel=True,
         description=(
             "Query business records when needed to answer a user question or verify a business condition. "
             "Use Wiki/file tools to find documents and table dictionaries. Before querying, read the current Wiki's "
@@ -113,6 +112,4 @@ def build_business_data_tool(
         function=execute,
         persistence_policy=PersistencePolicy.PROTECTED,
         trace_result=False,
-        retry_on_failure=False,
-        max_retries=0,
     )

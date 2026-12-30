@@ -11,6 +11,7 @@ import { useAuthStore } from "@/stores/auth";
 import "@/style.css";
 import "@/styles/globalManagement.css";
 import "@/styles/brand.css";
+import "@/styles/atelier.css";
 
 const app = createApp(AppRoot);
 const pinia = createPinia();

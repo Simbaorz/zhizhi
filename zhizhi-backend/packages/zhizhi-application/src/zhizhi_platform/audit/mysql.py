@@ -43,9 +43,9 @@ class MysqlAdminAuditLogRepository:
             row = AdminAuditLogModel(
                 operator_admin_user_id=log.operator_admin_user_id,
                 operator_is_super=log.operator_is_super,
-                action=log.action,
-                target_resource_type=log.target_resource_type,
-                target_resource_id=log.target_resource_id,
+                action=log.action[:64],
+                target_resource_type=log.target_resource_type[:64],
+                target_resource_id=log.target_resource_id[:128],
                 target_tenant_id=log.target_tenant_id,
                 scope_summary=log.scope_summary,
                 before_summary=log.before_summary,

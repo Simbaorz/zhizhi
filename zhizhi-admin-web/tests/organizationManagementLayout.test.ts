@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 const organizationSource = readFileSync("src/views/OrganizationView.vue", "utf-8");
-const globalSource = readFileSync("src/views/GlobalManagementView.vue", "utf-8");
+const globalSource = readFileSync("src/views/GlobalAssetPageView.vue", "utf-8");
 
 describe("organization management layout", () => {
   it("keeps tenant lifecycle and organization hierarchy in their own modes", () => {
@@ -45,7 +45,7 @@ describe("organization management layout", () => {
   });
 
   it("uses a flat global header instead of a decorated card", () => {
-    assert.match(globalSource, /class="global-management-header"/);
+    assert.match(globalSource, /class="zz-sheet-header"/);
     assert.doesNotMatch(globalSource, /<AppPanel/);
     assert.doesNotMatch(globalSource, /global-management-mark/);
     assert.doesNotMatch(globalSource, /<el-icon/);

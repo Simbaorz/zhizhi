@@ -1,24 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch, type Component } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import {
   ArrowLeft as CollapseSidebarIcon,
   ArrowRight as ExpandSidebarIcon,
-  Avatar,
   ArrowDown as ChevronDown,
   Checked as ShieldCheck,
-  Connection,
-  Cpu,
-  DataBoard,
-  HomeFilled,
   Key as KeyRound,
-  Platform,
   Refresh as RefreshCw,
-  Share,
   Setting as SettingIcon,
-  SuitcaseLine,
   SwitchButton as LogOut,
-  Tools,
   User as UserRound,
 } from "@element-plus/icons-vue";
 import { storeToRefs } from "pinia";
@@ -26,6 +17,7 @@ import { storeToRefs } from "pinia";
 import assistantIconUrl from "@/assets/zhizhi-logo.png";
 import AppPanel from "@/components/AppPanel.vue";
 import EmptyState from "@/components/EmptyState.vue";
+import NavIcon from "@/components/NavIcon.vue";
 import NoticeStack from "@/components/NoticeStack.vue";
 import { useAdminTenantMemberStore } from "@/stores/adminTenantMember";
 import { useAuthStore } from "@/stores/auth";
@@ -86,34 +78,18 @@ const sidebarTextVisible = ref(!uiRefs.sidebarCollapsed.value);
 let sidebarTextTimer: number | undefined;
 
 const isPublicRoute = computed(() => route.meta.auth === false);
-function normalizedNavigationLabel(item: { key: string; label: string }): string {
-  if (item.key === "skills") return "技能管理";
-  if (item.key === "scenes") return "业务场景管理";
-  return item.label;
-}
-
-const navigationItems = computed(() =>
-  navigationStore.items
-    .filter((item) => !["dashboard", "users"].includes(item.key))
-    .map((item) => ({ ...item, label: normalizedNavigationLabel(item) })),
+const navigationGroups = computed(() => navigationStore.groups);
+const activeNavigationContext = computed(() => navigationStore.findByPath(route.path));
+const menuRenderKey = computed(() => navigationGroups.value.map((group) => group.key).join("|"));
+const defaultOpenedGroups = computed(() =>
+  navigationGroups.value.map((group) => group.key),
 );
-const navigationIcon: Record<string, Component> = {
-  dashboard: HomeFilled,
-  global: Platform,
-  org: Connection,
-  accounts: Avatar,
-  models: Cpu,
-  "data-sources": Connection,
-  "scene-git": Share,
-  users: UserRound,
-  roles: ShieldCheck,
-  skills: Tools,
-  scenes: SuitcaseLine,
-};
 const sidebarToggleIcon = computed<Component>(() =>
   uiRefs.sidebarCollapsed.value ? ExpandSidebarIcon : CollapseSidebarIcon,
 );
-const pageTitle = computed(() => String(route.meta.title ?? "后台管理"));
+const pageTitle = computed(
+  () => activeNavigationContext.value?.item.label || String(route.meta.title ?? "工作台"),
+);
 const currentUserLabel = computed(
   () => authRefs.user.value?.display_name || authRefs.user.value?.username || "",
 );
@@ -130,11 +106,20 @@ const activeBreadcrumbScope = computed(() => {
   return scopeRefs.selectedScope.value;
 });
 const breadcrumb = computed(() => scopeBreadcrumb(activeBreadcrumbScope.value, scopeRefs.nodes.value));
-const topbarBreadcrumbItems = computed(() => [
-  "后台管理",
-  ...(breadcrumb.value.length > 0 ? breadcrumb.value : ["未选择租户"]),
-  ...(pageTitle.value === "后台管理" ? [] : [pageTitle.value]),
-]);
+const topbarBreadcrumbItems = computed(() => {
+  const items = ["致知"];
+  if (breadcrumb.value.length > 0) {
+    items.push(...breadcrumb.value);
+  }
+  const groupLabel = activeNavigationContext.value?.group.label;
+  if (groupLabel) {
+    items.push(groupLabel);
+  }
+  if (pageTitle.value && pageTitle.value !== "致知") {
+    items.push(pageTitle.value);
+  }
+  return items;
+});
 const accountRoleNames = computed(() =>
   authRefs.roles.value.map((role) => role.role_name || role.role_code),
 );
@@ -411,6 +396,13 @@ watch(
   },
 );
 
+onBeforeUnmount(() => {
+  if (sidebarTextTimer !== undefined) {
+    window.clearTimeout(sidebarTextTimer);
+    sidebarTextTimer = undefined;
+  }
+});
+
 watch(
   () => scopeRefs.selectedAssetTenantScope.value,
   async (scope) => {
@@ -473,47 +465,61 @@ onMounted(async () => {
     }"
   >
     <el-aside class="admin-sidebar" :width="sidebarWidth">
-      <RouterLink to="/" class="sidebar-brand" aria-label="致知管理后台首页">
-        <img class="sidebar-logo" :src="assistantIconUrl" alt="" />
+      <RouterLink to="/" class="sidebar-brand" aria-label="致知工作台首页">
+        <img class="sidebar-logo" :src="assistantIconUrl" alt="致知" />
         <span v-if="sidebarTextVisible" class="sidebar-brand-text">
           <strong>致知</strong>
-          <small>管理后台<span class="sidebar-brand-divider">·</span>格物致知</small>
+          <small>格物致知<span class="sidebar-brand-divider">·</span>智能体平台</small>
         </span>
       </RouterLink>
 
       <el-menu
+        :key="menuRenderKey"
         class="sidebar-menu app-scrollbar"
         :default-active="route.path"
+        :default-openeds="defaultOpenedGroups"
         :collapse="uiRefs.sidebarCollapsed.value"
         :collapse-transition="false"
+        popper-class="atelier-sidebar-popper"
         router
       >
-        <template v-if="uiRefs.sidebarCollapsed.value">
+        <el-menu-item index="/" class="sidebar-home-item" aria-label="工作台首页">
+          <span class="nav-icon-slot" aria-hidden="true">
+            <NavIcon name="dashboard" />
+          </span>
+          <template #title>
+            <span class="sidebar-menu-label">工作台首页</span>
+          </template>
+        </el-menu-item>
+
+        <el-sub-menu
+          v-for="group in navigationGroups"
+          :key="group.key"
+          :index="group.key"
+          class="sidebar-group"
+        >
+          <template #title>
+            <span class="nav-icon-slot" aria-hidden="true">
+              <NavIcon :name="group.key" />
+            </span>
+            <span class="sidebar-group-label">{{ group.label }}</span>
+          </template>
+
           <el-menu-item
-            v-for="item in navigationItems"
+            v-for="item in group.items"
             :key="item.key"
             :index="item.path"
             :aria-label="item.label"
+            class="sidebar-child-item"
           >
-            <el-icon aria-hidden="true">
-              <component :is="navigationIcon[item.key] ?? DataBoard" />
-            </el-icon>
-          </el-menu-item>
-        </template>
-        <template v-else>
-          <el-menu-item
-            v-for="item in navigationItems"
-            :key="item.key"
-            :index="item.path"
-          >
-            <el-icon aria-hidden="true">
-              <component :is="navigationIcon[item.key] ?? DataBoard" />
-            </el-icon>
+            <span class="nav-icon-slot nav-icon-slot--child" aria-hidden="true">
+              <NavIcon :name="item.key" />
+            </span>
             <template #title>
               <span class="sidebar-menu-label">{{ item.label }}</span>
             </template>
           </el-menu-item>
-        </template>
+        </el-sub-menu>
       </el-menu>
 
       <el-button
@@ -654,7 +660,7 @@ onMounted(async () => {
                 <el-descriptions-item label="角色">
                   {{ authStore.isSuper ? "超级管理员" : accountRoleNames.join("、") || "未分配角色" }}
                 </el-descriptions-item>
-                <el-descriptions-item label="当前触点">
+                <el-descriptions-item label="当前租户">
                   {{ accountTenantSummary }}
                 </el-descriptions-item>
                 <el-descriptions-item label="最近登录">
@@ -702,7 +708,7 @@ onMounted(async () => {
                   <el-scrollbar class="account-profile-scrollbar">
                     <el-space class="account-profile-pane" direction="vertical" alignment="stretch" :size="16">
                       <el-alert
-                        title="修改的是当前账号的全局登录密码，会影响该账号在所有触点的登录。建议使用至少 8 位且包含字母、数字的密码。"
+                        title="修改的是当前账号的全局登录密码，会影响该账号在所有租户的登录。建议使用至少 8 位且包含字母、数字的密码。"
                         type="info"
                         show-icon
                         :closable="false"
@@ -760,11 +766,11 @@ onMounted(async () => {
                         v-if="authStore.isSuper"
                         icon="success"
                         title="超级管理员"
-                        sub-title="拥有全局管理权限，不受当前触点范围限制。"
+                        sub-title="拥有全局管理权限，不受当前租户范围限制。"
                       />
                       <el-empty
                         v-else-if="accountMemberRows.length === 0"
-                        description="当前账号没有启用中的触点角色与管理范围。"
+                        description="当前账号没有启用中的租户角色与管理范围。"
                       />
                       <el-table v-else :data="accountMemberRows" size="default" class="account-profile-table">
                         <el-table-column label="租户" min-width="180">
@@ -853,15 +859,33 @@ onMounted(async () => {
 
       <div v-if="uiRefs.mobileSidebarOpen.value" class="mobile-nav">
         <button
-          v-for="item in navigationItems"
-          :key="item.key"
           type="button"
           class="mobile-nav-link"
-          :class="{ active: route.path === item.path }"
-          @click="navigateMobile(item.path)"
+          :class="{ active: route.path === '/' }"
+          @click="navigateMobile('/')"
         >
-          {{ item.label }}
+          <NavIcon name="dashboard" />
+          <span>工作台首页</span>
         </button>
+        <div v-for="group in navigationGroups" :key="group.key" class="mobile-nav-group">
+          <div class="mobile-nav-group-title">
+            <NavIcon :name="group.key" />
+            <span>{{ group.label }}</span>
+          </div>
+          <div class="mobile-nav-group-items">
+            <button
+              v-for="item in group.items"
+              :key="item.key"
+              type="button"
+              class="mobile-nav-link"
+              :class="{ active: route.path === item.path }"
+              @click="navigateMobile(item.path)"
+            >
+              <NavIcon :name="item.key" />
+              <span>{{ item.label }}</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <el-main class="admin-content">

@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gewu_core.errors import ApplicationError, ApplicationErrorKind
 from zhizhi_platform.iam.adapters.mysql.admin_org import (
     _organization_unit,
     _tenant,
@@ -265,7 +266,49 @@ class MysqlAdminOrgManageRepository:
         self, unit: ManagedOrganizationUnit
     ) -> ManagedOrganizationUnit:
         async with self._sessions() as session:
-            row = await session.get(OrganizationUnitModel, unit.id) if unit.id else None
+            locked_rows = tuple(
+                await session.scalars(
+                    select(OrganizationUnitModel)
+                    .where(OrganizationUnitModel.tenant_id == unit.tenant_id)
+                    .order_by(OrganizationUnitModel.id.asc())
+                    .with_for_update()
+                )
+            )
+            rows_by_id = {item.id: item for item in locked_rows}
+            existing_row = rows_by_id.get(unit.id) if unit.id else None
+            if unit.parent_id:
+                parent_row = rows_by_id.get(unit.parent_id)
+                require_active_parent = (
+                    existing_row is None
+                    or existing_row.parent_id != unit.parent_id
+                    or unit.status == "active"
+                )
+                if parent_row is None or (require_active_parent and parent_row.status != "active"):
+                    raise ApplicationError(
+                        ApplicationErrorKind.INVALID_INPUT,
+                        "Parent organization unit is missing or inactive.",
+                    )
+                if unit.id:
+                    current_id: str | None = unit.parent_id
+                    visited: set[str] = set()
+                    while current_id:
+                        if current_id == unit.id or current_id in visited:
+                            raise ApplicationError(
+                                ApplicationErrorKind.INVALID_INPUT,
+                                "Organization parent change would create a cycle.",
+                            )
+                        visited.add(current_id)
+                        next_row = rows_by_id.get(current_id)
+                        current_id = next_row.parent_id if next_row is not None else None
+            if unit.id and unit.status == "inactive":
+                if any(
+                    item.parent_id == unit.id and item.status == "active" for item in locked_rows
+                ):
+                    raise ApplicationError(
+                        ApplicationErrorKind.INVALID_INPUT,
+                        "Disable active child organization units first.",
+                    )
+            row = existing_row
             if row is None:
                 row = OrganizationUnitModel(
                     tenant_id=unit.tenant_id,

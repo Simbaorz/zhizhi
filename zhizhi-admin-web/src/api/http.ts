@@ -37,9 +37,50 @@ export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null)
   unauthorizedHandler = handler;
 }
 
+function formatValidationItem(item: unknown): string {
+  if (typeof item === "string") {
+    return item.trim();
+  }
+  if (typeof item === "object" && item !== null) {
+    const record = item as { msg?: unknown; loc?: unknown };
+    const rawMsg = typeof record.msg === "string" ? record.msg.replace(/^Value error,\s*/i, "").trim() : "";
+    const locParts = Array.isArray(record.loc)
+      ? record.loc.filter((part) => part !== "body").map((part) => String(part))
+      : [];
+    if (rawMsg && locParts.length > 0) {
+      return `${locParts.join(".")}: ${rawMsg}`;
+    }
+    if (rawMsg) {
+      return rawMsg;
+    }
+  }
+  return "";
+}
+
 function responseDetail(payload: unknown, status: number): string {
   if (typeof payload === "object" && payload !== null && "detail" in payload) {
-    return String((payload as { detail: unknown }).detail).trim();
+    const rawDetail = (payload as { detail: unknown }).detail;
+    if (typeof rawDetail === "string") {
+      return rawDetail.trim();
+    }
+    if (Array.isArray(rawDetail)) {
+      const messages = rawDetail.map(formatValidationItem).filter(Boolean);
+      if (messages.length > 0) {
+        return messages.join("；");
+      }
+    }
+    if (typeof rawDetail === "object" && rawDetail !== null) {
+      const formatted = formatValidationItem(rawDetail);
+      if (formatted) {
+        return formatted;
+      }
+      try {
+        return JSON.stringify(rawDetail);
+      } catch {
+        return `请求参数校验失败 (${status})`;
+      }
+    }
+    return String(rawDetail).trim();
   }
   if (typeof payload === "string") {
     return payload.trim();
@@ -52,6 +93,7 @@ function userFacingErrorMessage(path: string, status: number, payload: unknown):
   const normalizedDetail = detail.toLowerCase();
   const isLoginRequest = path === "/api/admin/auth/login";
   const mentionsInvalidToken =
+    (status === 401 || status === 403) &&
     normalizedDetail.includes("token") &&
     ["invalid", "expired", "missing", "malformed"].some((word) =>
       normalizedDetail.includes(word),

@@ -14,8 +14,17 @@ import type { AgentSession, SlashTarget } from "@/types";
 import { buildDisplayMessages } from "@/utils/messages";
 
 const chat = useChat();
-const { session, messages, targets, capabilities, imageSupportStatus, pendingAsk, runState,
-  loading, loadingOlder, streaming, errorMessage, hasMoreMessages } = chat;
+const {
+  session, messages, targets, availableAgents, activeAgent, selectedAgentKey, boundAgentKey,
+  feedbackOptions, feedbackByRun, lastAutoTitle,
+  capabilities, imageSupportStatus, pendingAsk, runState,
+  loading, loadingOlder, streaming, errorMessage, hasMoreMessages,
+} = chat;
+const feedbackDialogOpen = ref(false);
+const feedbackTargetRunId = ref("");
+const feedbackErrorTypes = ref<string[]>([]);
+const feedbackCorrectionText = ref("");
+const feedbackSubmitting = ref(false);
 const account = ref<PortalAccount | null>(null);
 const scopes = ref<PortalScope[]>([]);
 const selectedScopeId = ref("");
@@ -58,6 +67,100 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => setUnauthorizedHandler(null));
 watch(() => [messages.value.length, streaming.value, pendingAsk.value?.askId], () => scrollToBottom());
+const pendingTitleSyncs = new Map<string, Promise<void>>();
+const manuallyRenamedIds = new Set<string>();
+watch(lastAutoTitle, (updated) => {
+  if (!updated) return;
+  if (manuallyRenamedIds.has(updated.conversationId)) return;
+  const current = conversations.value.find((item) => item.id === updated.conversationId);
+  const isSelected = selectedConversation.value?.id === updated.conversationId;
+  if (!current && !isSelected) return;
+  conversations.value = conversations.value.map((item) =>
+    item.id === updated.conversationId ? { ...item, title: updated.title } : item,
+  );
+  if (selectedConversation.value?.id === updated.conversationId) {
+    selectedConversation.value = { ...selectedConversation.value, title: updated.title };
+  }
+  const conversationId = updated.conversationId;
+  const syncPromise = updateConversation(conversationId, { title: updated.title })
+    .then(() => undefined)
+    .catch(() => {
+      // Keep optimistic title in memory if portal sync fails transiently.
+    })
+    .finally(() => {
+      if (pendingTitleSyncs.get(conversationId) === syncPromise) {
+        pendingTitleSyncs.delete(conversationId);
+      }
+    });
+  pendingTitleSyncs.set(conversationId, syncPromise);
+});
+
+const feedbackUpInFlight = new Set<string>();
+
+async function handleFeedbackUp(runId: string): Promise<void> {
+  if (!runId || feedbackUpInFlight.has(runId) || feedbackByRun.value[runId]) return;
+  feedbackUpInFlight.add(runId);
+  try {
+    await chat.submitFeedback(runId, "up", [], "");
+    ElMessage.success("感谢你的认可");
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "提交反馈失败");
+  } finally {
+    feedbackUpInFlight.delete(runId);
+  }
+}
+
+function resetFeedbackDialog(): void {
+  feedbackDialogOpen.value = false;
+  feedbackTargetRunId.value = "";
+  feedbackErrorTypes.value = [];
+  feedbackCorrectionText.value = "";
+  feedbackSubmitting.value = false;
+}
+
+function openFeedbackDown(runId: string): void {
+  feedbackTargetRunId.value = runId;
+  feedbackErrorTypes.value = [];
+  feedbackCorrectionText.value = "";
+  feedbackSubmitting.value = false;
+  feedbackDialogOpen.value = true;
+}
+
+async function submitFeedbackDown(): Promise<void> {
+  const targetRunId = feedbackTargetRunId.value;
+  const targetConvId = session.value?.conversation_id ?? "";
+  if (!targetRunId || !targetConvId || feedbackSubmitting.value) return;
+  feedbackSubmitting.value = true;
+  try {
+    await chat.submitFeedback(
+      targetRunId,
+      "down",
+      feedbackErrorTypes.value,
+      feedbackCorrectionText.value.trim(),
+    );
+    if (
+      feedbackTargetRunId.value === targetRunId
+      && session.value?.conversation_id === targetConvId
+    ) {
+      feedbackDialogOpen.value = false;
+      ElMessage.success("反馈已提交，感谢帮助我们持续改进");
+    }
+  } catch (error) {
+    if (
+      feedbackTargetRunId.value === targetRunId
+      && session.value?.conversation_id === targetConvId
+    ) {
+      ElMessage.error(error instanceof Error ? error.message : "提交反馈失败");
+    }
+  } finally {
+    if (
+      feedbackTargetRunId.value === targetRunId
+      && session.value?.conversation_id === targetConvId
+    ) {
+      feedbackSubmitting.value = false;
+    }
+  }
+}
 
 async function loadWorkspace(): Promise<void> {
   scopes.value = await listScopes();
@@ -95,6 +198,7 @@ async function signOut(): Promise<void> {
 
 function clearWorkspace(): void {
   passwordDialogOpen.value = false;
+  resetFeedbackDialog();
   clearPasswordForm();
   account.value = null;
   conversationListRequest += 1;
@@ -104,6 +208,8 @@ function clearWorkspace(): void {
   moreConversations.value = false;
   loadingConversations.value = false;
   selectedConversation.value = null;
+  pendingTitleSyncs.clear();
+  manuallyRenamedIds.clear();
   window.localStorage.removeItem("zhizhi-web-last-conversation");
   chat.reset();
 }
@@ -194,6 +300,7 @@ async function openConversation(conversation: PortalConversation): Promise<void>
   if (conversation.archived || streaming.value || loading.value) return;
   try {
     const nextSession = asSession(conversation);
+    resetFeedbackDialog();
     selectedConversation.value = conversation;
     selectedScopeId.value = conversation.scope_id;
     window.localStorage.setItem("zhizhi-web-last-conversation", conversation.id);
@@ -270,6 +377,7 @@ async function renameConversation(conversation: PortalConversation): Promise<voi
   if (title === conversation.title) return;
   try {
     const updated = await updateConversation(conversation.id, { title });
+    manuallyRenamedIds.add(updated.id);
     conversations.value = [updated, ...conversations.value.filter((item) => item.id !== updated.id)];
     if (selectedConversation.value?.id === updated.id) selectedConversation.value = updated;
   } catch (error) {
@@ -298,10 +406,18 @@ function formatDateTime(value: string): string {
 }
 
 async function send(content: string, files: File[], slashTarget: SlashTarget | null): Promise<void> {
+  const sendingId = selectedConversation.value?.id;
   await chat.sendMessage(content, files, slashTarget);
+  if (!account.value) return;
+  const inFlightTitleSync = sendingId ? pendingTitleSyncs.get(sendingId) : undefined;
+  if (inFlightTitleSync) {
+    await inFlightTitleSync;
+  }
+  if (!account.value) return;
   await refreshConversations();
-  if (selectedConversation.value) {
-    selectedConversation.value = conversations.value.find((item) => item.id === selectedConversation.value?.id) ?? null;
+  if (sendingId && selectedConversation.value?.id === sendingId) {
+    const updated = conversations.value.find((item) => item.id === sendingId);
+    if (updated) selectedConversation.value = updated;
   }
 }
 
@@ -354,7 +470,7 @@ function scrollToBottom(): void {
           </div>
         </header>
         <div class="portal-create">
-          <el-select v-if="scopes.length > 1" v-model="selectedScopeId" placeholder="选择租户与组织范围" :disabled="streaming" aria-label="租户与组织范围">
+          <el-select v-if="scopes.length > 1" v-model="selectedScopeId" placeholder="选择租户与组织范围" :disabled="conversationRunning" aria-label="租户与组织范围">
             <el-option v-for="scope in scopes" :key="scope.id" :value="scope.id"
               :label="`${scope.tenant_name} · ${scope.organization_path.join(' / ') || '租户范围'}`" />
           </el-select>
@@ -400,6 +516,30 @@ function scrollToBottom(): void {
                   <div><h1>{{ selectedConversation?.title || "致知助手" }}</h1></div>
                 </div>
                 <div class="chat-toolbar">
+                  <el-select
+                    v-if="session && availableAgents.length > 1 && !boundAgentKey"
+                    :model-value="selectedAgentKey"
+                    size="small"
+                    style="width: 170px"
+                    :disabled="conversationRunning"
+                    aria-label="选择主智能体"
+                    @change="(val: string) => chat.selectAgent(val)"
+                  >
+                    <el-option
+                      v-for="item in availableAgents"
+                      :key="item.agent_key"
+                      :value="item.agent_key"
+                      :label="item.name"
+                    />
+                  </el-select>
+                  <el-tag
+                    v-else-if="session && activeAgent"
+                    type="primary"
+                    effect="light"
+                    size="small"
+                  >
+                    {{ activeAgent.name }}
+                  </el-tag>
                   <el-button v-if="conversationRunning || pendingAsk" class="workspace-menu-trigger stop-run" @click="chat.interrupt">
                     <span class="stop-run-glyph" aria-hidden="true" />停止输出
                   </el-button>
@@ -435,7 +575,15 @@ function scrollToBottom(): void {
                   <el-button v-if="hasMoreMessages" link type="primary" :loading="loadingOlder" @click="chat.loadOlderMessages">加载更早消息</el-button>
                   <span v-else-if="displayMessages.length">已经到最早的消息</span>
                 </div>
-                <MessageBubble v-for="message in displayMessages" :key="message.message_id" :message="message" :session="session" />
+                <MessageBubble
+                  v-for="message in displayMessages"
+                  :key="message.message_id"
+                  :message="message"
+                  :session="session"
+                  :feedback="message.run_id ? feedbackByRun[message.run_id] ?? null : null"
+                  @feedback-up="handleFeedbackUp"
+                  @feedback-down="openFeedbackDown"
+                />
                 <article v-if="conversationRunning && !pendingAsk" class="message-row message-row-running">
                   <el-avatar class="message-avatar" :size="34" shape="square"><el-icon :size="18"><Service /></el-icon></el-avatar>
                   <el-card class="assistant-running-card" shadow="never"><span>正在处理</span><span class="assistant-running-dots" aria-hidden="true"><i /><i /><i /></span></el-card>
@@ -450,7 +598,9 @@ function scrollToBottom(): void {
           <div class="chat-composer-dock">
             <el-alert v-if="errorMessage" class="chat-error" type="error" show-icon :closable="true"
               :title="errorMessage" @close="errorMessage = ''" />
-            <ChatComposer :disabled="conversationRunning || !session" :no-conversation="!session" :targets="targets" :pending-ask="pendingAsk"
+            <ChatComposer
+              :key="`${session?.conversation_id ?? 'none'}:${boundAgentKey || selectedAgentKey || ''}`"
+              :disabled="conversationRunning || !session" :no-conversation="!session" :targets="targets" :pending-ask="pendingAsk"
               :capabilities="capabilities" :image-support-status="imageSupportStatus" @send="send"
               @answer-ask="(answers) => chat.submitAsk(answers, 'answered')"
               @dismiss-ask="(answers) => chat.submitAsk(answers, 'skipped')"
@@ -475,6 +625,36 @@ function scrollToBottom(): void {
       <template #footer>
         <el-button @click="passwordDialogOpen = false">取消</el-button>
         <el-button type="primary" :loading="passwordSaving" @click="submitPasswordChange">保存并重新登录</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="feedbackDialogOpen" title="反馈回答问题" width="460px" destroy-on-close>
+      <el-form label-position="top">
+        <el-form-item label="问题类型（可多选）">
+          <el-checkbox-group v-model="feedbackErrorTypes">
+            <el-checkbox
+              v-for="opt in feedbackOptions?.error_types ?? []"
+              :key="opt.label"
+              :value="opt.label"
+              style="display: block; margin-bottom: 6px"
+            >
+              {{ opt.label }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+        <el-form-item label="补充说明或期望答案（可选）">
+          <el-input
+            v-model="feedbackCorrectionText"
+            type="textarea"
+            :rows="3"
+            placeholder="请告诉我们哪里可以做得更好"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="feedbackDialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="feedbackSubmitting" @click="submitFeedbackDown">
+          提交反馈
+        </el-button>
       </template>
     </el-dialog>
   </el-config-provider>

@@ -26,6 +26,7 @@ class ZhizhiResolvedModel(BaseModel):
 
     model: SkipValidation[ChatModel]
     compaction_model: SkipValidation[CompactionModel]
+    model_config_id: str = ""
 
 
 class ZhizhiTurnModelResolver(Protocol):

@@ -47,6 +47,8 @@ class MysqlAdminSessionRepository:
 def _aggregate_roles(members: tuple[AdminTenantMember, ...]) -> tuple[AdminRole, ...]:
     roles: dict[str, AdminRole] = {}
     for member in members:
+        if not member.granted_scopes:
+            continue
         for tenant_role in member.active_roles:
             if tenant_role.role is not None:
                 roles[tenant_role.role.id] = tenant_role.role
@@ -58,6 +60,8 @@ def _aggregate_permissions(
 ) -> tuple[AdminPermission, ...]:
     permissions: dict[str, AdminPermission] = {}
     for member in members:
+        if not member.granted_scopes:
+            continue
         for tenant_role in member.active_roles:
             for permission in tenant_role.permissions:
                 permissions[permission.id] = permission

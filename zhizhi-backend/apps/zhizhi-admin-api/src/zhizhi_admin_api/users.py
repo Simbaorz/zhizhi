@@ -34,9 +34,9 @@ class AdminUserCreateOrBindRequest(BaseModel):
     tenant_id: str = Field(min_length=1)
     username: str = Field(min_length=1, max_length=64)
     encrypted_password: str = ""
-    display_name: str = ""
-    phone: str | None = None
-    email: str | None = None
+    display_name: str = Field(default="", max_length=128)
+    phone: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=128)
     status: Literal["active", "inactive"] = "active"
 
 
@@ -45,10 +45,10 @@ class AdminUserUpdateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    display_name: str | None = None
-    phone: str | None = None
-    email: str | None = None
-    status: str | None = None
+    display_name: str | None = Field(default=None, max_length=128)
+    phone: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=128)
+    status: Literal["active", "inactive"] | None = None
     scope_type: AllowedAdminScopeType | None = None
     scope_tenant_id: str = ""
     scope_organization_unit_id: str = ""
@@ -61,6 +61,16 @@ class AdminUserUpdateRequest(BaseModel):
         if isinstance(value, dict) and "username" in value:
             raise ValueError("Username cannot be modified.")
         return value
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> AdminUserUpdateRequest:
+        if self.scope_type is not None:
+            AdminScopeRef(
+                scope_type=AdminScopeType(self.scope_type),
+                scope_tenant_id=self.scope_tenant_id,
+                scope_organization_unit_id=self.scope_organization_unit_id,
+            )
+        return self
 
     def to_scope_ref_or_none(self) -> AdminScopeRef | None:
         """Return tenant account-management scope when provided."""
@@ -83,6 +93,16 @@ class ResetPasswordRequest(BaseModel):
     scope_type: AllowedAdminScopeType | None = None
     scope_tenant_id: str = ""
     scope_organization_unit_id: str = ""
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> ResetPasswordRequest:
+        if self.scope_type is not None:
+            AdminScopeRef(
+                scope_type=AdminScopeType(self.scope_type),
+                scope_tenant_id=self.scope_tenant_id,
+                scope_organization_unit_id=self.scope_organization_unit_id,
+            )
+        return self
 
     def to_scope_ref_or_none(self) -> AdminScopeRef | None:
         """Return reset authorization scope when provided."""

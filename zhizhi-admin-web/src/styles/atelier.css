@@ -1,0 +1,1015 @@
+/* ==========================================================================
+   致知 · 靛墨清韵 (Zhizhi Studio Design System)
+   Calm Enterprise Cool-Slate (#F5F7FB) + Refined Slate-Indigo (#4F5BD5)
+   100% Unified Shell, 2-Level Sidebar, Flat Management Headers, Tables,
+   Tabs, Segmented Controls, Pagination, Buttons, Forms & Dialogs
+   ========================================================================== */
+
+body {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Root Shell Layout Guard — prevents ANY child from clipping the topbar */
+.admin-shell {
+  width: 100%;
+  max-width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.admin-workspace {
+  flex: 1 1 0% !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.admin-content {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* --------------------------------------------------------------------------
+   1. Two-Level Sidebar Navigation — Monochrome Minimalist Icons
+   -------------------------------------------------------------------------- */
+.admin-sidebar {
+  background: #ffffff;
+  border-right: 1px solid var(--border-weak);
+  box-shadow: none;
+  flex-shrink: 0;
+}
+
+.admin-sidebar .sidebar-menu.el-menu {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-right: 0;
+  background: transparent;
+  padding: 10px 10px 14px;
+  --el-menu-bg-color: transparent;
+  --el-menu-hover-bg-color: #f3f5fb;
+  --el-menu-text-color: var(--text-secondary);
+  --el-menu-active-color: var(--accent);
+  --el-menu-item-height: 36px;
+  --el-menu-sub-item-height: 34px;
+  --el-menu-base-level-padding: 10px;
+  --el-menu-level-padding: 14px;
+}
+
+.nav-icon-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  margin-right: 9px;
+  font-size: 16px;
+  color: #7b869e;
+  transition: color 140ms ease;
+}
+
+.nav-icon-slot--child {
+  width: 16px;
+  height: 16px;
+  flex-basis: 16px;
+  margin-right: 8px;
+  font-size: 15px;
+  color: #8b96ab;
+}
+
+/* Top standalone Home item */
+.admin-sidebar .sidebar-home-item.el-menu-item {
+  height: 38px;
+  line-height: 38px;
+  margin: 0 0 8px;
+  padding: 0 10px !important;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text-primary);
+}
+
+/* First-level Group Accordion Header */
+.admin-sidebar .sidebar-group {
+  margin-bottom: 4px;
+}
+
+.admin-sidebar .sidebar-group > .el-sub-menu__title {
+  height: 36px;
+  line-height: 36px;
+  padding: 0 10px !important;
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 650;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.admin-sidebar .sidebar-group > .el-sub-menu__title:hover {
+  background: #f3f5fb;
+  color: var(--text-primary);
+}
+
+.admin-sidebar .sidebar-group.is-active > .el-sub-menu__title,
+.admin-sidebar .sidebar-group.is-active > .el-sub-menu__title .nav-icon-slot {
+  color: var(--accent);
+}
+
+.admin-sidebar .sidebar-group > .el-sub-menu__title .el-sub-menu__icon-arrow {
+  right: 8px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.sidebar-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Second-level nested list with subtle vertical guide */
+.admin-sidebar .sidebar-group > .el-menu--inline {
+  position: relative;
+  margin: 2px 0 6px 18px;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid #e6ebf5;
+  background: transparent;
+}
+
+.admin-sidebar .sidebar-child-item.el-menu-item {
+  position: relative;
+  height: 34px;
+  line-height: 34px;
+  margin: 2px 0;
+  padding: 0 10px !important;
+  border-radius: 7px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.admin-sidebar .sidebar-child-item.el-menu-item:hover,
+.admin-sidebar .sidebar-home-item.el-menu-item:hover {
+  background: #f3f5fb;
+  color: var(--text-primary);
+}
+
+.admin-sidebar .sidebar-child-item.el-menu-item:hover .nav-icon-slot,
+.admin-sidebar .sidebar-home-item.el-menu-item:hover .nav-icon-slot {
+  color: var(--text-primary);
+}
+
+/* Active state: crisp soft indigo pill + 3px left bar */
+.admin-sidebar .sidebar-child-item.el-menu-item.is-active,
+.admin-sidebar .sidebar-home-item.el-menu-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: none;
+}
+
+.admin-sidebar .sidebar-child-item.el-menu-item.is-active .nav-icon-slot,
+.admin-sidebar .sidebar-home-item.el-menu-item.is-active .nav-icon-slot {
+  color: var(--accent);
+}
+
+.admin-sidebar .sidebar-child-item.el-menu-item.is-active::before,
+.admin-sidebar .sidebar-home-item.el-menu-item.is-active::before {
+  content: "";
+  display: block !important;
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+
+.sidebar-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Collapsed sidebar mode */
+.sidebar-collapsed .admin-sidebar .sidebar-menu.el-menu {
+  padding: 10px 8px;
+}
+
+.sidebar-collapsed .admin-sidebar .sidebar-home-item.el-menu-item,
+.sidebar-collapsed .admin-sidebar .sidebar-group > .el-sub-menu__title {
+  justify-content: center;
+  padding: 0 !important;
+  height: 40px;
+  line-height: 40px;
+}
+
+.sidebar-collapsed .admin-sidebar .nav-icon-slot {
+  margin-right: 0;
+  font-size: 18px;
+}
+
+.sidebar-collapsed .admin-sidebar .sidebar-group-label,
+.sidebar-collapsed .admin-sidebar .el-sub-menu__icon-arrow {
+  display: none;
+}
+
+/* Collapsed flyout popper menu */
+.atelier-sidebar-popper.el-popper {
+  border: 1px solid var(--border-weak) !important;
+  border-radius: 10px !important;
+  background: #ffffff !important;
+  box-shadow: 0 12px 32px rgba(29, 36, 51, 0.12) !important;
+  overflow: hidden;
+}
+
+.atelier-sidebar-popper .el-menu--popup {
+  min-width: 176px;
+  padding: 6px;
+  background: #ffffff;
+}
+
+.atelier-sidebar-popper .el-menu-item {
+  height: 34px;
+  line-height: 34px;
+  padding: 0 10px !important;
+  margin-bottom: 2px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.atelier-sidebar-popper .el-menu-item:hover {
+  background: #f3f5fb;
+  color: var(--text-primary);
+}
+
+.atelier-sidebar-popper .el-menu-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+/* Sidebar collapse footer */
+.sidebar-collapse.el-button {
+  width: calc(100% - 20px);
+  margin: 0 10px 10px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-weak);
+  border-radius: 0;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.sidebar-collapse.el-button:hover {
+  background: transparent;
+  color: var(--accent);
+}
+
+/* Mobile grouped navigation drawer */
+.mobile-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 16px;
+  border-bottom: 1px solid var(--border-weak);
+  background: #ffffff;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.mobile-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mobile-nav-group-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 4px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.mobile-nav-group-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 6px;
+}
+
+.mobile-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-weak);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 560;
+  text-align: left;
+}
+
+.mobile-nav-link.active {
+  border-color: #c5cbf5;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+/* --------------------------------------------------------------------------
+   2. Unified Management Canvas, 12px Surface Cards & Scrolling Contract
+   -------------------------------------------------------------------------- */
+.global-management-page {
+  background: var(--bg-canvas) !important;
+}
+
+.global-management-body {
+  display: flex;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 20px 24px;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.global-management-body:has(.zz-flow-page) {
+  display: block;
+  padding: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.global-management-body > * {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 0;
+}
+
+.admin-management-page.admin-management-page {
+  background: var(--bg-canvas);
+  --resource-table-header-bg: #f6f8fc;
+  --resource-list-border: #e2e7f1;
+}
+
+.admin-management-page.admin-management-page .finder-column-header {
+  background: #f6f8fc;
+  border-color: var(--border-weak);
+}
+
+/* Standalone full-height table pages fill viewport cleanly on cool-slate canvas */
+.admin-content:has(.zz-sheet-page),
+.admin-content:has(.admin-management-page),
+.admin-content:has(.global-management-page) {
+  display: flex;
+  flex-direction: column;
+  padding: 0 !important;
+  background: var(--bg-canvas) !important;
+  overflow: hidden;
+}
+
+.admin-content:has(.admin-management-page) > .admin-management-page {
+  flex: 1 1 0;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0 !important;
+  overflow: hidden;
+  background: var(--bg-canvas) !important;
+}
+
+/* Non-table panel / configuration pages scroll naturally downward */
+.admin-content:has(.zz-flow-page) {
+  display: block;
+  padding: 0 !important;
+  background: var(--bg-canvas) !important;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.zz-flow-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 100%;
+  height: auto;
+  background: var(--bg-canvas);
+}
+
+.zz-flow-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 20px 24px 40px;
+  width: 100%;
+  min-width: 0;
+}
+
+.zz-sheet-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+/* Single Flat White Page Header Strip across ALL standalone management routes */
+.zz-sheet-header,
+.admin-management-page.admin-management-page :is(.model-local-head, .organization-local-head, .source-header, .global-management-head) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 68px !important;
+  flex: 0 0 auto;
+  margin: 0 !important;
+  padding: 14px 28px !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--border-weak) !important;
+  border-radius: 0 !important;
+  background: #ffffff !important;
+  box-shadow: none !important;
+}
+
+.admin-management-page.admin-management-page > .app-panel-card.el-card:has(.global-management-head) {
+  flex: 0 0 auto;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #ffffff !important;
+  box-shadow: none !important;
+}
+
+.admin-management-page.admin-management-page > .app-panel-card.el-card:has(.global-management-head) > .el-card__body {
+  padding: 0 !important;
+}
+
+.zz-sheet-heading {
+  min-width: 0;
+}
+
+.zz-sheet-heading h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.zz-sheet-heading p {
+  margin: 4px 0 0;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.zz-sheet-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.zz-sheet-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  gap: 12px 16px;
+  padding: 12px 28px;
+  border-bottom: 1px solid var(--border-weak);
+  background: #ffffff;
+}
+
+.zz-sheet-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  padding: 20px 24px;
+  background: var(--bg-canvas);
+}
+
+/* Unified 12px Rounded White Table Surface Card */
+.zz-table-card,
+.zz-split-card {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-weak);
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+}
+
+.zz-table-card-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  gap: 12px 16px;
+  min-height: 56px;
+  padding: 11px 20px;
+  border-bottom: 1px solid #eef1f7;
+  background: #ffffff;
+}
+
+/* Flush Table Region inside 12px Card — ZERO double outer borders */
+.zz-table-region {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: #ffffff;
+}
+
+.zz-table-region > .el-table {
+  flex: 1 1 auto;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0;
+}
+
+/* Anchored Bottom Footer Bar inside 12px Card */
+.zz-table-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 48px;
+  min-height: 48px;
+  flex: 0 0 auto;
+  padding: 0 20px;
+  border-top: 1px solid #eef1f7;
+  background: #fcfdfe;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unify ALL Legacy Management Views into the EXACT SAME 12px Rounded Card */
+.admin-management-page.admin-management-page > :is(.roles-page, .model-page, .model-management-page, .organization-page, .data-sources-page) {
+  background: transparent !important;
+}
+
+.admin-management-page.admin-management-page :is(.organization-surface, .model-management-surface, .roles-table-card.el-card, .accounts-card.el-card, .model-list-panel.el-card) {
+  display: flex !important;
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: 100%;
+  flex-direction: column !important;
+  margin: 20px 24px !important;
+  border: 1px solid var(--border-weak) !important;
+  border-radius: 12px !important;
+  background: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03) !important;
+  overflow: hidden !important;
+}
+
+.admin-management-page.admin-management-page .accounts-section {
+  display: flex !important;
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  flex-direction: column !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.admin-management-page.admin-management-page :is(.roles-table-card.el-card, .accounts-card.el-card, .model-list-panel.el-card) > .el-card__body {
+  display: flex !important;
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: 100%;
+  flex-direction: column !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+/* When rendered inside GlobalResourceManagement / PlatformManagement (already has 20px 24px canvas padding), strip duplicate margin */
+.global-management-body .admin-management-page :is(.organization-surface, .model-management-surface, .roles-table-card.el-card, .accounts-card.el-card, .model-list-panel.el-card) {
+  margin: 0 !important;
+}
+
+.admin-management-page.admin-management-page .global-resource-toolbar {
+  min-height: 56px;
+  padding: 11px 20px;
+  border-bottom: 1px solid #eef1f7;
+  background: #ffffff;
+}
+
+.admin-management-page.admin-management-page .admin-pagination {
+  height: 48px !important;
+  min-height: 48px !important;
+  padding: 0 20px !important;
+  border-top: 1px solid #eef1f7 !important;
+  background: #fcfdfe !important;
+}
+
+/* Segmented Pill Switch (OC prompt-segments grammar) */
+.zz-segments {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+}
+
+.zz-segments button {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 12px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.zz-segments button:hover {
+  color: var(--text-primary);
+}
+
+.zz-segments button.selected {
+  background: #ffffff;
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(29, 36, 51, 0.08);
+}
+
+/* --------------------------------------------------------------------------
+   3. Unified Enterprise Table Spec — Flush, Borderless-Sides, Full-Height Empty
+   -------------------------------------------------------------------------- */
+.el-table,
+.global-management-body .admin-data-table.el-table,
+.admin-management-page.admin-management-page .global-resource-table.el-table {
+  width: 100%;
+  border: 0 !important;
+  --el-table-header-bg-color: #f6f8fc;
+  --el-table-header-text-color: var(--text-secondary);
+  --el-table-text-color: var(--text-primary);
+  --el-table-border-color: #eef1f7;
+  --el-table-tr-bg-color: #ffffff;
+  --el-table-row-hover-bg-color: #f7f9fe;
+  font-variant-numeric: tabular-nums;
+}
+
+.el-table th.el-table__cell,
+.global-management-body .admin-data-table .el-table__header-wrapper th.el-table__cell,
+.admin-management-page.admin-management-page .global-resource-table.el-table th.el-table__cell {
+  height: 44px;
+  padding: 10px 0;
+  background: #f6f8fc !important;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-bottom: 1px solid #e2e7f1 !important;
+}
+
+.el-table td.el-table__cell,
+.global-management-body .admin-data-table td.el-table__cell,
+.admin-management-page.admin-management-page .global-resource-table.el-table td.el-table__cell {
+  height: 54px;
+  padding: 8px 0;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-bottom: 1px solid #eef1f7 !important;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.el-table .cell,
+.global-management-body .admin-data-table .cell,
+.admin-management-page.admin-management-page .global-resource-table .cell {
+  padding-inline: 18px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.el-table .cell strong {
+  color: var(--text-primary);
+  font-weight: 620;
+}
+
+.el-table::before,
+.el-table__inner-wrapper::before,
+.el-table--border::after,
+.el-table--border::before,
+.el-table--border .el-table__inner-wrapper::after {
+  display: none !important;
+}
+
+.el-table__body tr.hover-row > td.el-table__cell,
+.el-table__body tr:hover > td.el-table__cell {
+  background-color: #f7f9fe !important;
+}
+
+.el-table__empty-block {
+  width: 100% !important;
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.el-table__empty-text {
+  width: 100%;
+  line-height: 1.6;
+  color: var(--text-tertiary);
+}
+
+.el-table .el-button.is-link {
+  font-size: 13px;
+  font-weight: 560;
+}
+
+.el-table .el-button.is-link + .el-button.is-link {
+  margin-left: 10px;
+}
+
+/* --------------------------------------------------------------------------
+   4. Tabs, Segmented Controls & Pagination
+   -------------------------------------------------------------------------- */
+.el-tabs__nav-wrap::after {
+  height: 1px;
+  background-color: var(--border-weak);
+}
+
+.el-tabs__item {
+  color: var(--text-secondary);
+  font-weight: 560;
+  transition: color 140ms ease;
+}
+
+.el-tabs__item:hover {
+  color: var(--text-primary);
+}
+
+.el-tabs__item.is-active {
+  color: var(--accent);
+  font-weight: 680;
+}
+
+.el-tabs__active-bar {
+  height: 2px;
+  border-radius: 2px;
+  background-color: var(--accent);
+}
+
+.el-segmented {
+  --el-segmented-bg-color: var(--bg-muted);
+  --el-segmented-item-selected-bg-color: #ffffff;
+  --el-segmented-item-selected-color: var(--accent);
+  --el-segmented-color: var(--text-secondary);
+  --el-border-radius-base: 8px;
+  padding: 3px;
+}
+
+.el-segmented__item.is-selected {
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(29, 36, 51, 0.08);
+}
+
+.el-pagination {
+  --el-pagination-button-bg-color: #ffffff;
+  --el-pagination-hover-color: var(--accent);
+  --el-pagination-border-radius: 7px;
+  font-variant-numeric: tabular-nums;
+  gap: 4px;
+}
+
+.el-pagination .btn-prev,
+.el-pagination .btn-next,
+.el-pagination .el-pager li {
+  min-width: 28px;
+  height: 28px;
+  line-height: 26px;
+  border: 1px solid var(--border-weak);
+  border-radius: 7px;
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-weight: 560;
+}
+
+.el-pagination .btn-prev:hover:not(:disabled),
+.el-pagination .btn-next:hover:not(:disabled),
+.el-pagination .el-pager li:hover:not(.is-active) {
+  border-color: #c5cbf5;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.el-pagination .el-pager li.is-active {
+  border-color: var(--accent);
+  background: var(--accent) !important;
+  color: #ffffff !important;
+  font-weight: 680;
+}
+
+/* --------------------------------------------------------------------------
+   5. Buttons, Inputs, Tags, Cards & Modals
+   -------------------------------------------------------------------------- */
+.el-button {
+  border-radius: 8px;
+  font-weight: 600;
+}
+
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-text-color: #ffffff;
+  --el-button-hover-text-color: #ffffff;
+  --el-button-active-text-color: #ffffff;
+  color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: none;
+}
+
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):hover {
+  color: #ffffff;
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.el-button--danger:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-text-color: #ffffff;
+  --el-button-hover-text-color: #ffffff;
+  color: #ffffff;
+}
+
+.el-button--primary.is-plain {
+  --el-button-text-color: var(--accent);
+  background: var(--accent-soft);
+  border-color: #cfd5fa;
+  color: var(--accent);
+}
+
+.el-button--primary.is-plain:hover {
+  --el-button-hover-text-color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning):not(.el-button--info):not(.is-text):not(.is-link) {
+  border-color: var(--border-weak);
+  background: #ffffff;
+  color: var(--text-primary);
+}
+
+.el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning):not(.el-button--info):not(.is-text):not(.is-link):hover {
+  border-color: #c5cbf5;
+  background: var(--bg-panel);
+  color: var(--accent);
+}
+
+.admin-filter-button.search {
+  background: var(--accent) !important;
+  box-shadow: none !important;
+}
+
+.admin-filter-button.search:hover:not(:disabled) {
+  background: var(--accent-strong) !important;
+}
+
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--border-weak) inset;
+}
+
+.el-input__wrapper:hover,
+.el-select__wrapper:hover,
+.el-textarea__inner:hover {
+  box-shadow: 0 0 0 1px var(--border-strong) inset;
+}
+
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused,
+.el-textarea__inner:focus {
+  box-shadow:
+    0 0 0 1px var(--accent) inset,
+    0 0 0 2px rgba(79, 91, 213, 0.12);
+}
+
+.el-tag {
+  border-radius: 6px;
+  font-weight: 560;
+}
+
+.el-tag--primary.el-tag--light {
+  background: var(--accent-soft);
+  border-color: #d6dbfa;
+  color: var(--accent);
+}
+
+.el-tag--success.el-tag--light {
+  background: var(--jade-soft);
+  border-color: #bbf0dc;
+  color: #0f7659;
+}
+
+.el-tag--warning.el-tag--light {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+
+.el-tag--info.el-tag--light {
+  background: var(--bg-muted);
+  border-color: var(--border-weak);
+  color: var(--text-secondary);
+}
+
+.el-card {
+  border: 1px solid var(--border-weak);
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.el-dialog {
+  border: 1px solid var(--border-weak);
+  border-radius: 14px;
+  box-shadow: 0 20px 54px rgba(29, 36, 51, 0.15);
+  overflow: hidden;
+}
+
+.app-form-dialog.el-dialog {
+  border-color: var(--border-weak);
+  border-radius: 14px;
+}
+
+.app-form-surface-header {
+  border-bottom-color: var(--border-weak);
+  background: #ffffff;
+}
+
+.app-form-surface-body {
+  background: var(--bg-panel);
+}
+
+.app-form-surface-footer {
+  border-top-color: var(--border-weak);
+  background: #ffffff;
+}
+
+.app-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 150, 171, 0.35) transparent;
+}
+
+.app-scrollbar::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.app-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(139, 150, 171, 0.3);
+  border-radius: 999px;
+}

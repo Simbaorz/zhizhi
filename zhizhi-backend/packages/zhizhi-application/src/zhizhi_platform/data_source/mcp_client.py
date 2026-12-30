@@ -16,6 +16,7 @@ from mcp.client.streamable_http import streamable_http_client
 from zhizhi_platform.data_source.domain import DataSourceConfig
 from zhizhi_platform.data_source.settings import DataMcpClientSettings
 from zhizhi_platform.iam import AccessScope
+from zhizhi_platform.mcp.client import create_pinned_httpx2_transport
 
 _grant: ContextVar[str] = ContextVar("zhizhi_mcp_query_grant", default="")
 
@@ -37,16 +38,24 @@ class DataMcpClient:
     ) -> None:
         self.settings = settings
         self._owned = http_client is None
-        self.http = http_client or httpx2.AsyncClient(
-            auth=_GrantAuth(),
-            follow_redirects=False,
-            limits=httpx2.Limits(
-                max_connections=settings.max_client_connections,
-                max_keepalive_connections=min(20, settings.max_client_connections),
-            ),
-            # The per-query asyncio deadline owns read timing; SQL may legitimately run >10s.
-            timeout=httpx2.Timeout(None, connect=5, pool=5, write=10),
-        )
+        self._owned_transport: httpx2.AsyncHTTPTransport | None = None
+        if http_client is None:
+            self._owned_transport = create_pinned_httpx2_transport(
+                limits=httpx2.Limits(
+                    max_connections=settings.max_client_connections,
+                    max_keepalive_connections=min(20, settings.max_client_connections),
+                ),
+                error_prefix="Data MCP endpoint",
+            )
+            self.http = httpx2.AsyncClient(
+                auth=_GrantAuth(),
+                follow_redirects=False,
+                transport=self._owned_transport,
+                # The per-query asyncio deadline owns read timing; SQL may legitimately run >10s.
+                timeout=httpx2.Timeout(None, connect=5, pool=5, write=10),
+            )
+        else:
+            self.http = http_client
 
     async def query(
         self,

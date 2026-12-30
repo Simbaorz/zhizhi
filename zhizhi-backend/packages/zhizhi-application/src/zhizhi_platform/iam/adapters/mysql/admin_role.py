@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gewu_core.errors import ApplicationError, ApplicationErrorKind
 from zhizhi_platform.iam.adapters.mysql.models import (
     AdminPermissionModel,
     AdminRoleModel,
@@ -136,7 +138,14 @@ class MysqlAdminRoleRepository:
                 row.description = role.description
                 row.status = role.status
                 row.is_delegable = role.is_delegable
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT,
+                    "Admin role code already exists.",
+                ) from exc
             await session.refresh(row)
             return _role_to_domain(row)
 

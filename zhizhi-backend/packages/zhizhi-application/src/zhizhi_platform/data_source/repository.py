@@ -181,10 +181,16 @@ class DataSourceRepository:
     async def save_entitlement(self, entitlement: SourceEntitlement) -> SourceEntitlement:
         async with self.sessions() as session:
             row = DataSourceEntitlementModel(
-                **entitlement.model_dump(exclude={"id"}), id=entitlement.id or new_entity_id()
+                **entitlement.model_dump(exclude={"id"}), id=new_entity_id()
             )
             session.add(row)
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT, "数据源授权记录已存在，请刷新后重试。"
+                ) from exc
             return entitlement.model_copy(update={"id": row.id})
 
     async def delete_entitlement(self, entitlement_id: str) -> None:
@@ -229,7 +235,13 @@ class DataSourceRepository:
                 session.add(row)
             saved = binding.model_copy(update={"id": row.id})
             row.configuration = saved.model_dump(mode="json")
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT, "数据源绑定已变更，请刷新后重试。"
+                ) from exc
             return saved
 
     async def delete_binding(self, binding_id: str) -> None:

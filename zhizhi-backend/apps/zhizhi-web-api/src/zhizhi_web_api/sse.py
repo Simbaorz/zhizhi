@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from gewu_agent_runtime.compaction import FullCompactProgress
 from gewu_agent_runtime.runtime import RuntimeEvent
+from gewu_agent_runtime.runtime.contracts import ImageAnalysisProgress
 from zhizhi_web_api.error_messages import localized_error_message
 
 
@@ -18,7 +19,12 @@ def encode_sse_event(
     request_id: str,
     conversation_id: str,
 ) -> str:
-    event_name = "memory_compaction" if isinstance(event, FullCompactProgress) else str(event.type)
+    if isinstance(event, FullCompactProgress):
+        event_name = "memory_compaction"
+    elif isinstance(event, ImageAnalysisProgress):
+        event_name = "image_analysis"
+    else:
+        event_name = str(event.type)
     payload = _event_payload(event)
     if event_name == "error":
         payload["message"] = localized_error_message(
@@ -34,6 +40,22 @@ def encode_sse_event(
         }
     )
     return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def encode_title_updated(
+    *,
+    title: str,
+    run_id: str,
+    request_id: str,
+    conversation_id: str,
+) -> str:
+    payload = {
+        "title": title,
+        "run_id": run_id,
+        "request_id": request_id,
+        "conversation_id": conversation_id,
+    }
+    return f"event: conversation_title_updated\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 def encode_stream_end(*, run_id: str, request_id: str, conversation_id: str) -> str:

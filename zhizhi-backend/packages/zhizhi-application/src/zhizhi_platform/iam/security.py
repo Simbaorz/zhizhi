@@ -64,6 +64,7 @@ class DefaultIdentitySecurity:
                 self._signing_key(),
                 algorithms=["HS256"],
                 leeway=self._settings.leeway_seconds,
+                options={"require": ["exp", "iat", "sub", "ver"]},
             )
         )
         if payload.get("kind") != "admin":

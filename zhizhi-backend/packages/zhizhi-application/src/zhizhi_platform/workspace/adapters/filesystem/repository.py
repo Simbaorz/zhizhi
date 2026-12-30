@@ -284,18 +284,23 @@ def _replace_directory_from_path(
     backup = target.parent / f".{target.name}.backup-{operation_id}"
     try:
         shutil.copytree(source_path, replacement, symlinks=True)
+        replaced = False
         try:
             if target.exists():
                 shutil.move(str(target), str(backup))
             shutil.move(str(replacement), str(target))
-            if backup.exists():
-                shutil.rmtree(backup)
+            replaced = True
         except Exception:
             if target.exists():
                 shutil.rmtree(target)
             if backup.exists():
                 shutil.move(str(backup), str(target))
             raise
+        if replaced and backup.exists():
+            try:
+                shutil.rmtree(backup)
+            except OSError:
+                pass
     finally:
         if replacement.exists():
             shutil.rmtree(replacement)
@@ -322,6 +327,14 @@ def _move_managed_path(
     destination = paths.file_path(owner_scope, ManagedWorkspacePath(value=dst_path))
     if not source.exists():
         raise FileNotFoundError(src_path)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(dst_path)
+    source_resolved = source.resolve(strict=False)
+    dest_resolved = destination.resolve(strict=False)
+    if source.is_dir() and (
+        dest_resolved == source_resolved or dest_resolved.is_relative_to(source_resolved)
+    ):
+        raise ValueError("Cannot move a directory into itself.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(source), str(destination))
 
@@ -332,7 +345,15 @@ def _delete_managed_path(
     path: str,
     recursive: bool,
 ) -> None:
-    target = paths.file_path(owner_scope, ManagedWorkspacePath(value=path))
+    normalized = ManagedWorkspacePath(value=path)
+    root = paths.scope_root(owner_scope)
+    raw_target = root.joinpath(*normalized.value.split("/"))
+    if raw_target.is_symlink():
+        if root not in raw_target.parent.resolve().parents and raw_target.parent.resolve() != root:
+            raise FileNotFoundError(path)
+        raw_target.unlink()
+        return
+    target = paths.file_path(owner_scope, normalized)
     if not target.exists() and not target.is_symlink():
         raise FileNotFoundError(path)
     if target.is_dir() and not target.is_symlink():
@@ -375,7 +396,15 @@ def _list_entries(
             ]
         with os.scandir(scan_root) as entries:
             for entry in entries:
-                scanned.append((entry, entry.is_dir(), entry.is_file()))
+                if entry.is_symlink():
+                    continue
+                scanned.append(
+                    (
+                        entry,
+                        entry.is_dir(follow_symlinks=False),
+                        entry.is_file(follow_symlinks=False),
+                    )
+                )
                 if len(scanned) > max_listing_entries:
                     outcome = "capacity_exceeded"
                     raise ApplicationError(
@@ -388,7 +417,7 @@ def _list_entries(
             relative = Path(entry.path).relative_to(root).as_posix()
             if _is_special_asset_path(relative) and not include_skills:
                 continue
-            stat = entry.stat()
+            stat = entry.stat(follow_symlinks=False)
             if is_directory:
                 result.append(
                     ManagedFileEntry(

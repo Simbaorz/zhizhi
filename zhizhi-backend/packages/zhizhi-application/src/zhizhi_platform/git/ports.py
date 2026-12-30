@@ -67,6 +67,17 @@ class AdminGitRepository(Protocol):
 
     async def save_repository(self, repository: ManagedGitRepository) -> ManagedGitRepository: ...
 
+    async def update_repository_test_result(
+        self,
+        repository_id: str,
+        *,
+        status: str,
+        message: str,
+        tested_at: datetime,
+        expected_repo_url: str | None = None,
+        expected_credential_ciphertext: str | None = None,
+    ) -> ManagedGitRepository | None: ...
+
     async def delete_repository(self, repository_id: str) -> bool: ...
 
     async def repository_in_use(self, repository_id: str) -> bool: ...

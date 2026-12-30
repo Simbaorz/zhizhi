@@ -11,7 +11,7 @@ class JwtSettings(SettingsModel):
     """JWT signing and validation settings."""
 
     sk: str = Field(default="", exclude=True, repr=False)
-    leeway_seconds: int = Field(default=300, ge=0)
+    leeway_seconds: int = Field(default=30, ge=0)
 
 
 class LoginThrottleSettings(SettingsModel):

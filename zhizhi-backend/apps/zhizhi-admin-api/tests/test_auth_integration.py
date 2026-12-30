@@ -32,6 +32,7 @@ from zhizhi_platform.iam.adapters.mysql.models import (
     AdminTenantRoleModel,
     AdminTenantScopeModel,
     AdminUserModel,
+    TenantModel,
 )
 
 JWT_SIGNING_KEY = "admin-auth-integration-signing-key"
@@ -138,7 +139,10 @@ def test_admin_authentication_round_trip_matches_zhizhi_behavior(
         assert csrf_token
         assert login_payload["user"]["username"] == "admin"
         assert [item["permission_code"] for item in login_payload["permissions"]] == ["org.view"]
-        assert [item["path"] for item in login_payload["navigation"]] == ["/org"]
+        assert [item["path"] for item in login_payload["navigation"]] == [
+            "/org",
+            "/resource-grants",
+        ]
 
         csrf_headers = {"X-CSRF-Token": csrf_token}
         me = client.get("/api/admin/auth/me")
@@ -179,7 +183,7 @@ def test_admin_authentication_round_trip_matches_zhizhi_behavior(
             headers=csrf_headers,
             json={
                 "encrypted_current_password": transport.encrypt_for_transport("secret"),
-                "encrypted_new_password": transport.encrypt_for_transport("new-secret"),
+                "encrypted_new_password": transport.encrypt_for_transport("new-secret-123"),
             },
         )
         assert changed.status_code == 200
@@ -206,7 +210,7 @@ def test_admin_authentication_round_trip_matches_zhizhi_behavior(
             "/api/admin/auth/login",
             json={
                 "username": "admin",
-                "encrypted_password": transport.encrypt_for_transport("new-secret"),
+                "encrypted_password": transport.encrypt_for_transport("new-secret-123"),
             },
         )
         assert new_login.status_code == 200
@@ -266,11 +270,15 @@ def test_admin_navigation_uses_exact_current_permission_codes(tmp_path: Path) ->
 
     assert response.status_code == 200
     items = response.json()["items"]
-    assert [item["path"] for item in items] == ["/org", "/accounts", "/scene-git"]
+    assert [item["path"] for item in items] == [
+        "/org",
+        "/accounts",
+        "/resource-grants",
+    ]
     account_item = next(item for item in items if item["path"] == "/accounts")
     assert account_item["permission_code"] == ""
     assert account_item["permission_codes"] == ["admins.view"]
-    assert all(item["path"] not in {"/global", "/content"} for item in items)
+    assert all(item["path"] not in {"/global", "/content", "/global-resources"} for item in items)
 
 
 def test_admin_auth_me_returns_navigation(tmp_path: Path) -> None:
@@ -298,11 +306,23 @@ def test_admin_auth_me_returns_navigation(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert response.json()["user"]["username"] == "admin"
-    paths = [item["path"] for item in response.json()["navigation"]]
+    navigation = response.json()["navigation"]
+    paths = [item["path"] for item in navigation]
     assert "/dashboard" not in paths
-    assert "/global" in paths
+    assert "/platform/tenants" in paths
+    assert "/platform/roles" in paths
+    assert "/global/models" in paths
+    assert "/global/mcp" in paths
+    assert "/global/prompts" in paths
+    assert "/global-config" in paths
+    assert "/runtime-monitor" in paths
     assert "/scenes" in paths
-    assert paths[0] == "/global"
+    assert "/tenant-defaults" in paths
+    assert "/resource-grants" in paths
+    assert paths[0] == "/platform/tenants"
+    assert all(item["group_key"] and item["group_label"] for item in navigation)
+    assert navigation[0]["group_key"] == "platform-management"
+    assert navigation[0]["group_label"] == "平台管理"
 
 
 def test_admin_profile_conflict_priority_and_rollback_match_zhizhi(
@@ -439,6 +459,14 @@ def _seed_admin_database(project_home: Path) -> None:
                         id="role-permission-1",
                         role_id="role-1",
                         permission_id="permission-1",
+                    ),
+                    TenantModel(
+                        id="tenant-1",
+                        tenant_code="T1",
+                        normalized_tenant_code="T1",
+                        storage_key="T1",
+                        tenant_name="Tenant 1",
+                        status="active",
                     ),
                     AdminTenantMemberModel(
                         id="member-1",

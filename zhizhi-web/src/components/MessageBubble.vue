@@ -8,19 +8,36 @@ import {
   Service,
   Tools,
   Warning,
+  WarningFilled,
 } from "@element-plus/icons-vue";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
-import { attachmentUrl } from "@/api/client";
+import { attachmentUrl, getSubagentMessages } from "@/api/client";
 import MarkdownPreview from "@/components/MarkdownPreview.vue";
-import type { ChatAttachment, ChatMessage, AgentSession, SlashTarget } from "@/types";
+import type {
+  AgentSession,
+  ChatAttachment,
+  ChatMessage,
+  SlashTarget,
+  TurnFeedbackRecord,
+} from "@/types";
 
 const props = defineProps<{
   message: ChatMessage;
   session: AgentSession;
+  feedback?: TurnFeedbackRecord | null;
+}>();
+
+const emit = defineEmits<{
+  feedbackUp: [runId: string];
+  feedbackDown: [runId: string];
 }>();
 
 const expanded = ref(false);
+const subagentMessages = ref<ChatMessage[] | null>(null);
+const subagentError = ref("");
+const loadingSubagent = ref(false);
+let subagentReqSeq = 0;
 const isUser = computed(() => props.message.kind === "input" || props.message.role === "user");
 const isAssistant = computed(() => props.message.kind === "assistant");
 const isTool = computed(() => props.message.kind === "tool_use" || props.message.kind === "tool_result");
@@ -29,13 +46,89 @@ const askThread = computed(() => recordValue(props.message.payload.ask_history_t
 const askHistory = computed(() => Array.isArray(askThread.value.questions) ? askThread.value.questions.map(recordValue) : []);
 const isError = computed(() => props.message.kind === "error");
 const isCompaction = computed(() => props.message.kind === "memory_compaction");
+const isImageAnalysis = computed(() => props.message.kind === "image_analysis");
+const imageAnalysisPhase = computed(() => textValue(props.message.payload.phase));
+const imageAnalysisLoading = computed(
+  () => isImageAnalysis.value && imageAnalysisPhase.value === "started",
+);
+const imageAnalysisFailed = computed(
+  () =>
+    isImageAnalysis.value
+    && (imageAnalysisPhase.value === "failed" || imageAnalysisPhase.value === "cancelled"),
+);
 const compactionStarted = computed(
   () => isCompaction.value && textValue(props.message.payload.phase) === "started",
 );
 const attachments = computed(() => parseAttachments(props.message.payload.attachments));
 const slashTarget = computed(() => parseSlashTarget(props.message.payload.slash_target));
 const toolName = computed(() => textValue(props.message.payload.tool_name) || "工具");
-const toolTitle = computed(() => ({ list: "浏览目录", read: "读取文件", glob: "查找文件", grep: "搜索内容", skill: "调用技能", query_business_data: "查询业务数据" } as Record<string, string>)[toolName.value] || toolName.value);
+const toolTitle = computed(() => ({
+  list: "浏览目录",
+  read: "读取文件",
+  glob: "查找文件",
+  grep: "搜索内容",
+  skill: "调用技能",
+  query_business_data: "查询业务数据",
+  delegate_agent: "委派子智能体",
+} as Record<string, string>)[toolName.value] || toolName.value);
+const childConversationId = computed(() =>
+  textValue(
+    props.message.payload.child_conversation_id
+    || toolResult.value.child_conversation_id
+    || toolResult.value.conversation_id,
+  ),
+);
+const showFeedbackBar = computed(
+  () => isAssistant.value && Boolean(props.message.run_id) && props.message.payload.llm_ignore !== true && !props.message.transient,
+);
+
+watch(
+  () => [props.session.conversation_id, childConversationId.value] as const,
+  () => {
+    subagentReqSeq += 1;
+    subagentMessages.value = null;
+    subagentError.value = "";
+    loadingSubagent.value = false;
+  },
+);
+
+async function loadSubagentTrace(): Promise<void> {
+  const targetConvId = props.session.conversation_id;
+  const targetChildId = childConversationId.value;
+  if (!targetChildId || loadingSubagent.value) return;
+  const reqId = ++subagentReqSeq;
+  loadingSubagent.value = true;
+  subagentError.value = "";
+  try {
+    const page = await getSubagentMessages(props.session, targetChildId);
+    if (
+      reqId !== subagentReqSeq
+      || props.session.conversation_id !== targetConvId
+      || childConversationId.value !== targetChildId
+    ) {
+      return;
+    }
+    subagentMessages.value = page.messages;
+  } catch (error) {
+    if (
+      reqId !== subagentReqSeq
+      || props.session.conversation_id !== targetConvId
+      || childConversationId.value !== targetChildId
+    ) {
+      return;
+    }
+    subagentError.value =
+      error instanceof Error && error.message ? error.message : "子智能体执行明细加载失败";
+  } finally {
+    if (
+      reqId === subagentReqSeq
+      && props.session.conversation_id === targetConvId
+      && childConversationId.value === targetChildId
+    ) {
+      loadingSubagent.value = false;
+    }
+  }
+}
 const toolArguments = computed(() => recordValue(props.message.payload.arguments));
 const toolResult = computed(() => recordValue(props.message.payload.tool_result ?? props.message.payload.result));
 const hasToolResult = computed(
@@ -85,7 +178,7 @@ function parseAttachments(value: unknown): ChatAttachment[] {
 function parseSlashTarget(value: unknown): SlashTarget | null {
   const entry = recordValue(value);
   const kind = textValue(entry.kind);
-  if (kind !== "skill" && kind !== "scene") return null;
+  if (kind !== "skill" && kind !== "scene" && kind !== "subagent") return null;
   return {
     kind,
     asset_key: textValue(entry.asset_key),
@@ -121,7 +214,7 @@ function numberValue(value: unknown): number {
     }"
   >
     <el-avatar
-      v-if="!isUser && !isCompaction"
+      v-if="!isUser && !isCompaction && !isImageAnalysis"
       class="message-avatar"
       :class="{ 'message-avatar-tool': isTool, 'message-avatar-warning': isError }"
       :size="34"
@@ -137,7 +230,7 @@ function numberValue(value: unknown): number {
 
     <el-card v-if="isUser" class="user-message-card" shadow="never">
       <div v-if="slashTarget" class="user-target-context">
-        <span>{{ slashTarget.kind === "skill" ? "技能" : "场景" }}</span>
+        <span>{{ slashTarget.kind === "skill" ? "技能" : slashTarget.kind === "subagent" ? "子智能体" : "场景" }}</span>
         <strong>/{{ slashTarget.name }}</strong>
       </div>
       <p v-if="message.content" class="user-message-text">{{ message.content }}</p>
@@ -169,8 +262,52 @@ function numberValue(value: unknown): number {
       <span>{{ message.content || (compactionStarted ? "正在整理对话上下文" : "对话上下文已整理") }}</span>
     </div>
 
+    <div
+      v-else-if="isImageAnalysis"
+      class="memory-compaction-status"
+      :class="{
+        completed: !imageAnalysisLoading && !imageAnalysisFailed,
+        failed: imageAnalysisPhase === 'failed',
+        cancelled: imageAnalysisPhase === 'cancelled',
+      }"
+      role="status"
+    >
+      <el-icon :class="{ 'is-loading': imageAnalysisLoading }">
+        <Loading v-if="imageAnalysisLoading" />
+        <WarningFilled v-else-if="imageAnalysisFailed" />
+        <CircleCheck v-else />
+      </el-icon>
+      <span>
+        {{
+          message.content
+          || (imageAnalysisLoading
+            ? "正在识别图片内容…"
+            : imageAnalysisPhase === "failed"
+              ? "图片识别失败"
+              : imageAnalysisPhase === "cancelled"
+                ? "已取消图片识别"
+                : "已完成图片识别")
+        }}
+      </span>
+    </div>
+
     <el-card v-else-if="isAssistant" class="assistant-message-card" shadow="never">
       <MarkdownPreview :model-value="message.content" />
+      <div v-if="showFeedbackBar" class="assistant-feedback-bar">
+        <template v-if="feedback">
+          <span class="feedback-submitted">
+            {{ feedback.rating === "up" ? "已点赞" : "已反馈改进建议" }}
+          </span>
+        </template>
+        <template v-else>
+          <button type="button" class="feedback-btn" title="回答有帮助" @click="emit('feedbackUp', message.run_id)">
+            👍 有帮助
+          </button>
+          <button type="button" class="feedback-btn" title="反馈问题" @click="emit('feedbackDown', message.run_id)">
+            👎 需改进
+          </button>
+        </template>
+      </div>
     </el-card>
 
     <el-card
@@ -199,6 +336,19 @@ function numberValue(value: unknown): number {
           <div v-if="toolName === 'query_business_data' && queryColumns.length" class="business-result"><table><thead><tr><th v-for="column in queryColumns" :key="column">{{ column }}</th></tr></thead><tbody><tr v-for="(row, index) in queryRows" :key="index"><td v-for="(cell, column) in row" :key="column">{{ cell == null ? '—' : typeof cell === 'object' ? JSON.stringify(cell) : cell }}</td></tr></tbody></table><small v-if="(toolResult.rows as unknown[]).length > 50">仅展示前 50 行</small></div>
           <pre v-else>{{ prettyJson(toolResult) }}</pre>
         </section>
+        <section v-if="toolName === 'delegate_agent' && childConversationId" class="subagent-trace-section">
+          <el-button size="small" plain :loading="loadingSubagent" @click="loadSubagentTrace">
+            {{ subagentMessages ? "刷新子智能体执行明细" : "查看子智能体执行明细" }}
+          </el-button>
+          <span v-if="subagentError" class="subagent-trace-error">{{ subagentError }}</span>
+          <div v-else-if="subagentMessages" class="subagent-trace-list">
+            <div v-for="sub in subagentMessages" :key="sub.message_id" class="subagent-trace-item">
+              <strong>[{{ sub.kind }}]</strong>
+              <span>{{ sub.content || textValue(sub.payload.tool_name) || "—" }}</span>
+            </div>
+            <span v-if="subagentMessages.length === 0" class="muted">暂无明细记录</span>
+          </div>
+        </section>
       </div>
     </el-card>
 
@@ -217,4 +367,13 @@ function numberValue(value: unknown): number {
 
 <style scoped>
 .business-result { max-height: 280px; overflow: auto; }.business-result table { border-collapse: collapse; min-width: 100%; font-size: 12px; }.business-result th,.business-result td { padding: 8px 12px; text-align: left; border: 1px solid var(--border-weak); white-space: nowrap; }.business-result th { background: #f4f8f8; }.business-result small { color: var(--text-secondary); }.ask-message-card section { padding: 8px 0; border-top: 1px solid var(--border-weak); }.ask-message-card section p { font-size: 13px; }.ask-message-card section span { color: var(--text-secondary); font-size: 12px; }
+.assistant-feedback-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-weak); }
+.feedback-btn { border: 1px solid var(--border-weak); background: transparent; border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--text-secondary); cursor: pointer; }
+.feedback-btn:hover { border-color: var(--accent, #5b5bd6); color: var(--accent, #5b5bd6); }
+.feedback-submitted { font-size: 12px; color: var(--text-secondary); }
+.subagent-trace-section { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
+.subagent-trace-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.subagent-trace-item { display: flex; gap: 6px; }
+.subagent-trace-error { font-size: 12px; color: var(--danger, #dc2626); }
+.muted { color: var(--text-secondary); font-size: 12px; }
 </style>

@@ -6,9 +6,9 @@ export interface NormalizedToolResultEvent {
 }
 
 export interface SlashTargetPresentation {
-  kind: "skill" | "scene";
+  kind: "skill" | "scene" | "subagent";
   name: string;
-  label: "技能" | "场景";
+  label: "技能" | "场景" | "子智能体";
 }
 
 export function normalizeToolResultEvent(value: unknown): NormalizedToolResultEvent {
@@ -24,13 +24,13 @@ export function normalizeToolResultEvent(value: unknown): NormalizedToolResultEv
 export function slashTargetPresentation(value: unknown): SlashTargetPresentation | null {
   const target = recordValue(value);
   const kind = stringValue(target.kind);
-  if (kind !== "skill" && kind !== "scene") return null;
+  if (kind !== "skill" && kind !== "scene" && kind !== "subagent") return null;
   const name = stringValue(target.name || target.asset_key).trim();
   if (!name) return null;
   return {
     kind,
     name,
-    label: kind === "skill" ? "技能" : "场景",
+    label: kind === "skill" ? "技能" : kind === "subagent" ? "子智能体" : "场景",
   };
 }
 

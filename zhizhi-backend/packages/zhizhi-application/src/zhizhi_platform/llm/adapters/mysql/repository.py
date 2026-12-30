@@ -130,11 +130,25 @@ class MysqlLLMAdminRepository:
         status: str,
         message: str,
         tested_at: datetime,
+        expected_provider: str | None = None,
+        expected_model_name: str | None = None,
+        expected_endpoint_url: str | None = None,
+        expected_credentials_ciphertext: str | None = None,
     ) -> ManagedLLMConfig | None:
         async with self._sessions() as session:
-            row = await session.get(LLMConfigModel, config_id)
+            row = await session.get(LLMConfigModel, config_id, with_for_update=True)
             if row is None:
                 return None
+            if (
+                (expected_provider is not None and row.provider != expected_provider)
+                or (expected_model_name is not None and row.model_name != expected_model_name)
+                or (expected_endpoint_url is not None and row.endpoint_url != expected_endpoint_url)
+                or (
+                    expected_credentials_ciphertext is not None
+                    and row.credentials_ciphertext != expected_credentials_ciphertext
+                )
+            ):
+                return _config_from_row(row)
             row.last_test_status = status
             row.last_test_message = message[:512]
             row.last_test_time = tested_at

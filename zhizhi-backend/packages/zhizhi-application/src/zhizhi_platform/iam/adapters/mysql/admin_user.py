@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from gewu_core.errors import ApplicationError, ApplicationErrorKind
 from gewu_core.time import utc_now
 from zhizhi_platform.iam.adapters.mysql.models import AdminUserModel
 from zhizhi_platform.iam.codes import canonical_stable_code
@@ -36,6 +38,9 @@ def admin_user_to_domain(row: AdminUserModel) -> AdminUser:
         created_at=row.create_time,
         updated_at=row.update_time,
     )
+
+
+_UNSET: object = object()
 
 
 class MysqlAdminUserRepository:
@@ -79,7 +84,11 @@ class MysqlAdminUserRepository:
 
     async def save(self, user: AdminUser) -> AdminUser:
         async with self._sessions() as session:
-            row = await session.get(AdminUserModel, user.id) if user.id else None
+            row = (
+                await session.get(AdminUserModel, user.id, with_for_update=True)
+                if user.id
+                else None
+            )
             if row is None:
                 row = AdminUserModel(
                     username=user.username,
@@ -99,6 +108,130 @@ class MysqlAdminUserRepository:
             row.created_by_admin_user_id = user.created_by_admin_user_id
             row.updated_by_admin_user_id = user.updated_by_admin_user_id
             row.password_hash = user.password_hash
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT,
+                    "Admin user username, phone, or email already exists.",
+                ) from exc
+            await session.refresh(row)
+            return admin_user_to_domain(row)
+
+    async def increment_token_version(
+        self,
+        user_id: str,
+        *,
+        updated_by_admin_user_id: str,
+    ) -> AdminUser | None:
+        async with self._sessions() as session:
+            row = await session.get(AdminUserModel, user_id, with_for_update=True)
+            if row is None:
+                return None
+            row.token_version += 1
+            row.updated_by_admin_user_id = updated_by_admin_user_id
+            await session.commit()
+            await session.refresh(row)
+            return admin_user_to_domain(row)
+
+    async def update_self_profile(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None | object = _UNSET,
+        phone: str | None | object = _UNSET,
+        email: str | None | object = _UNSET,
+        updated_by_admin_user_id: str,
+    ) -> AdminUser | None:
+        async with self._sessions() as session:
+            row = await session.get(AdminUserModel, user_id, with_for_update=True)
+            if row is None or row.status != "active":
+                return None
+            if display_name is not _UNSET and isinstance(display_name, str):
+                row.display_name = display_name
+            if phone is not _UNSET:
+                row.phone = phone if isinstance(phone, str) else None
+            if email is not _UNSET:
+                row.email = email if isinstance(email, str) else None
+            row.updated_by_admin_user_id = updated_by_admin_user_id
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT,
+                    "Phone or email is already in use by another admin user.",
+                ) from exc
+            await session.refresh(row)
+            return admin_user_to_domain(row)
+
+    async def update_identity_fields(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None | object = _UNSET,
+        phone: str | None | object = _UNSET,
+        email: str | None | object = _UNSET,
+        status: str | None | object = _UNSET,
+        updated_by_admin_user_id: str | None,
+    ) -> AdminUser | None:
+        async with self._sessions() as session:
+            row = await session.get(AdminUserModel, user_id, with_for_update=True)
+            if row is None:
+                return None
+            if display_name is not _UNSET and isinstance(display_name, str):
+                row.display_name = display_name
+            if phone is not _UNSET:
+                row.phone = phone if isinstance(phone, str) else None
+            if email is not _UNSET:
+                row.email = email if isinstance(email, str) else None
+            if status is not _UNSET and isinstance(status, str):
+                row.status = status
+            row.updated_by_admin_user_id = updated_by_admin_user_id
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ApplicationError(
+                    ApplicationErrorKind.CONFLICT,
+                    "Phone or email is already in use by another admin user.",
+                ) from exc
+            await session.refresh(row)
+            return admin_user_to_domain(row)
+
+    async def reset_password_hash(
+        self,
+        user_id: str,
+        *,
+        password_hash: str,
+        updated_by_admin_user_id: str | None,
+    ) -> AdminUser | None:
+        async with self._sessions() as session:
+            row = await session.get(AdminUserModel, user_id, with_for_update=True)
+            if row is None:
+                return None
+            row.password_hash = password_hash
+            row.token_version += 1
+            row.updated_by_admin_user_id = updated_by_admin_user_id
+            await session.commit()
+            await session.refresh(row)
+            return admin_user_to_domain(row)
+
+    async def update_self_password(
+        self,
+        user_id: str,
+        *,
+        password_hash: str,
+        updated_by_admin_user_id: str,
+    ) -> AdminUser | None:
+        async with self._sessions() as session:
+            row = await session.get(AdminUserModel, user_id, with_for_update=True)
+            if row is None or row.status != "active":
+                return None
+            row.password_hash = password_hash
+            row.token_version += 1
+            row.updated_by_admin_user_id = updated_by_admin_user_id
             await session.commit()
             await session.refresh(row)
             return admin_user_to_domain(row)

@@ -12,11 +12,16 @@ import type { AdminScopeRef } from "@/types/admin";
 import type { DataSourceBinding, DataSourceResource, DataSourceScope, DataSourceWrite } from "@/types/dataSources";
 import { deleteDataSource, deleteDataSourceBinding, grantDataSource, listAssignableDataSources, listDataSourceBindings, listDataSources, revokeDataSource, saveDataSource, saveDataSourceBinding, testDataSource } from "@/api/dataSources";
 
-const props = withDefaults(defineProps<{ mode?: "global" | "tenant" }>(), { mode: "tenant" });
+const props = withDefaults(
+  defineProps<{ mode?: "global" | "tenant"; bindingsOnly?: boolean }>(),
+  { mode: "tenant", bindingsOnly: false },
+);
 const PAGE_SIZE = RESOURCE_PAGE_SIZE;
 const auth = useAuthStore();
 const scopes = useScopeStore();
-const tab = ref(props.mode === "global" ? "resources" : "availability");
+const tab = ref(
+  props.mode === "global" ? "resources" : props.bindingsOnly ? "bindings" : "availability",
+);
 const sources = ref<DataSourceResource[]>([]);
 const sourceCache = reactive(new Map<string, DataSourceResource>());
 const total = ref(0);
@@ -191,13 +196,15 @@ onMounted(async () => { if (props.mode === "tenant") { if (!scopes.nodes.length)
 </script>
 
 <template>
-  <section class="data-sources-page admin-management-page" :class="{ 'is-global-mode': props.mode === 'global' }">
-    <header v-if="props.mode === 'tenant'" class="source-header">
+  <section class="data-sources-page admin-management-page" :class="{ 'is-global-mode': props.mode === 'global' || props.bindingsOnly }">
+    <header v-if="props.mode === 'tenant' && !props.bindingsOnly" class="source-header">
       <div><h2>数据源管理</h2><p>先分配可用数据源，再配置查询使用的数据源与默认源。</p></div>
     </header>
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
+    <div class="zz-table-card source-surface-card">
       <div class="resource-toolbar global-resource-toolbar">
         <h2 v-if="sourceTab" class="global-resource-title">数据源配置</h2>
+        <h2 v-else-if="props.bindingsOnly" class="global-resource-title">默认运行数据源绑定</h2>
         <nav v-else class="source-management-tabs" aria-label="数据源管理范围">
           <button type="button" :class="{ active: tab === 'availability' }" @click="tab = 'availability'">可用数据源</button>
           <button type="button" :class="{ active: tab === 'bindings' }" @click="tab = 'bindings'">运行数据源</button>
@@ -265,6 +272,7 @@ onMounted(async () => { if (props.mode === "tenant") { if (!scopes.nodes.length)
       </el-table>
       </div>
       <el-pagination v-if="tab !== 'bindings' && total > 0" v-model:current-page="page" class="admin-pagination" :page-size="PAGE_SIZE" :total="total" layout="total, prev, pager, next" @current-change="refresh" />
+    </div>
     <FormDrawer :open="drawer !== null" class="global-resource-form-dialog" placement="modal" :title="title" :saving="saving" :submit-disabled="drawer !== 'source' && (candidateLoading || !!candidateError || !(drawer === 'grant' ? chosenGrants.length : boundIds.length && defaultId))" @close="closeForm" @submit="submit">
       <template v-if="drawer === 'source'">
         <h3>资源信息</h3><div class="form-grid">
@@ -316,7 +324,9 @@ onMounted(async () => { if (props.mode === "tenant") { if (!scopes.nodes.length)
 </template>
 
 <style scoped>
-.data-sources-page { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: white; overflow: hidden; }
+.data-sources-page { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--bg-canvas); overflow: hidden; }
+.source-surface-card { margin: 20px 24px; }
+.data-sources-page.is-global-mode .source-surface-card { margin: 0; }
 .source-header, .resource-toolbar { display: flex; align-items: center; gap: 12px; }
 .source-header { flex: 0 0 auto; padding: 14px 24px; border-bottom: 1px solid rgba(219, 222, 234, 0.92); }
 .source-header h2 { font-size: 18px; }

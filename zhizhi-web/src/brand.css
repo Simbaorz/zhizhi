@@ -1,73 +1,235 @@
+/* 致知 · 靛青书院 (Zhizhi Atelier) — Chat Workbench Brand */
+
+.portal-sidebar {
+  background: var(--bg-panel);
+  border-right-color: var(--border-weak);
+}
+
 .portal-sidebar-head {
   justify-content: flex-start;
   gap: 13px;
-  height: 112px;
+  height: 92px;
   margin-inline: -12px;
-  padding: 20px 18px;
-  border-bottom: 1px solid #e9e5f5;
-  background: #f5f2ff url("./assets/zhizhi-brand-background.png") right center / cover no-repeat;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border-weak);
+  background: var(--bg-panel);
 }
 
 .portal-brand-mark {
   display: grid;
-  width: 54px;
-  height: 54px;
+  width: 48px;
+  height: 48px;
   flex: 0 0 auto;
   place-items: center;
   border: 1px solid rgba(255, 255, 255, 0.95);
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.82);
-  box-shadow: 0 5px 15px rgba(86, 69, 151, 0.08);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 6px 16px rgba(67, 56, 202, 0.14);
 }
 
-.portal-sidebar-head .portal-brand-mark img { width: 40px; height: 40px; }
-.portal-sidebar-brand-copy { display: grid; gap: 4px; min-width: 0; }
-.portal-brand-eyebrow { color: #7767a9; font-size: 10px; font-weight: 600; letter-spacing: 0.16em; }
-.portal-sidebar-brand-copy strong { font-size: 21px; font-weight: 750; line-height: 1.2; letter-spacing: 0.01em; }
-.portal-sidebar-brand-copy small { color: #77718c; font-size: 11px; line-height: 1.4; letter-spacing: 0.06em; }
-.portal-create { padding-top: 16px; }
-.portal-create .el-button { height: 40px; border-radius: 9px; box-shadow: 0 3px 9px rgba(97, 87, 217, 0.13); }
+.portal-sidebar-head .portal-brand-mark img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+
+.portal-sidebar-brand-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.portal-brand-eyebrow {
+  color: var(--jade);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.portal-sidebar-brand-copy strong {
+  color: var(--text-primary);
+  font-size: 20px;
+  font-weight: 760;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+}
+
+.portal-sidebar-brand-copy small {
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  letter-spacing: 0.05em;
+}
+
+.portal-create {
+  padding-top: 14px;
+}
+
+.portal-create .el-button {
+  height: 40px;
+  border-radius: 10px;
+  font-weight: 650;
+  box-shadow: 0 3px 10px rgba(67, 56, 202, 0.18);
+}
+
+.portal-conversation {
+  border-radius: 10px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.portal-conversation:hover {
+  background: #f0f0eb;
+}
+
+.portal-conversation.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.chat-workspace {
+  border-radius: 16px;
+  border-color: var(--border-weak);
+  box-shadow: 0 2px 12px rgba(24, 24, 27, 0.035);
+}
 
 .chat-header {
-  background-color: #fff;
-  background-image: linear-gradient(90deg, #fff, rgba(255, 255, 255, 0) 35%), url("./assets/zhizhi-brand-background.png");
-  background-position: right center;
-  background-size: 440px 100%, 440px auto;
-  background-repeat: no-repeat;
+  background: #ffffff;
+  background-image: none;
+  border-bottom-color: var(--border-weak);
 }
-.chat-brand-lockup > img { padding: 5px; border: 1px solid #eeeaf6; border-radius: 12px; background: #fff; }
+
+.chat-brand-lockup > img {
+  padding: 2px;
+  border: 1px solid var(--border-weak);
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 3px 10px rgba(67, 56, 202, 0.1);
+}
+
+.portal-login-page {
+  background:
+    radial-gradient(circle at 12% 14%, rgba(67, 56, 202, 0.06), transparent 42%),
+    radial-gradient(circle at 88% 82%, rgba(13, 148, 136, 0.07), transparent 40%),
+    var(--bg-canvas);
+}
 
 .portal-login-brand {
   align-items: flex-start;
   padding: clamp(28px, 6vw, 88px);
-  background-color: #f6f3ff;
-  background-image: linear-gradient(90deg, rgba(248, 246, 255, 0.82), rgba(248, 246, 255, 0.1)), url("./assets/zhizhi-brand-background.png");
+  background-color: #f6f6f3;
+  background-image:
+    linear-gradient(112deg, rgba(250, 250, 248, 0.94) 36%, rgba(238, 242, 255, 0.48) 76%, rgba(240, 253, 250, 0.35) 100%),
+    url("./assets/zhizhi-brand-background.png");
   background-position: center, right center;
   background-size: cover;
   background-repeat: no-repeat;
+  border-right: 1px solid var(--border-weak);
 }
-.portal-login-lockup { display: flex; align-items: center; gap: 20px; }
-.portal-login-lockup .portal-brand-mark { width: 78px; height: 78px; border-radius: 20px; }
-.portal-login-lockup .portal-login-icon { width: 58px; height: 58px; }
-.portal-login-lockup h1 { margin-top: 6px; letter-spacing: 0.01em; }
-.portal-login-lockup .portal-brand-eyebrow { font-size: 12px; }
-.portal-login-brand > p { font-size: 14px; line-height: 1.8; }
+
+.portal-login-lockup {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.portal-login-lockup .portal-brand-mark {
+  width: 76px;
+  height: 76px;
+  border-radius: 20px;
+}
+
+.portal-login-lockup .portal-login-icon {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+}
+
+.portal-login-lockup h1 {
+  margin-top: 6px;
+  color: var(--text-primary);
+  letter-spacing: 0.02em;
+}
+
+.portal-login-lockup .portal-brand-eyebrow {
+  font-size: 11px;
+}
+
+.portal-login-brand > p {
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--text-secondary);
+}
+
+.portal-login-card {
+  border: 1px solid var(--border-weak);
+  border-radius: 16px;
+  box-shadow: 0 18px 46px rgba(24, 24, 27, 0.07);
+}
 
 @media (max-width: 900px) {
-  .portal-sidebar-head { gap: 10px; padding-inline: 14px; }
-  .portal-sidebar-brand-copy strong { font-size: 18px; }
-  .portal-sidebar-head .portal-brand-mark { width: 46px; height: 46px; border-radius: 12px; }
-  .portal-sidebar-head .portal-brand-mark img { width: 34px; height: 34px; }
-  .portal-login-brand { background-size: cover; padding: 32px 24px; }
+  .portal-sidebar-head {
+    gap: 10px;
+    padding-inline: 14px;
+  }
+
+  .portal-sidebar-brand-copy strong {
+    font-size: 18px;
+  }
+
+  .portal-sidebar-head .portal-brand-mark {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+  }
+
+  .portal-sidebar-head .portal-brand-mark img {
+    width: 34px;
+    height: 34px;
+  }
+
+  .portal-login-brand {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-weak);
+    padding: 32px 24px;
+  }
 }
 
 @media (max-width: 600px) {
-  .portal-sidebar-head { height: 76px; padding: 10px 16px; }
-  .portal-sidebar-brand-copy { gap: 2px; }
-  .portal-sidebar-brand-copy small { display: none; }
-  .portal-create { padding-top: 8px; }
-  .chat-header { background-size: 320px 100%, 320px auto; }
-  .portal-login-lockup .portal-brand-mark { width: 60px; height: 60px; border-radius: 16px; }
-  .portal-login-lockup .portal-login-icon { width: 44px; height: 44px; }
-  .portal-login-lockup h1 { font-size: 27px; }
+  .portal-sidebar-head {
+    height: 72px;
+    padding: 10px 16px;
+  }
+
+  .portal-sidebar-brand-copy {
+    gap: 2px;
+  }
+
+  .portal-sidebar-brand-copy small {
+    display: none;
+  }
+
+  .portal-create {
+    padding-top: 8px;
+  }
+
+  .chat-header {
+    background-size: 320px 100%, 320px auto;
+  }
+
+  .portal-login-lockup .portal-brand-mark {
+    width: 58px;
+    height: 58px;
+    border-radius: 16px;
+  }
+
+  .portal-login-lockup .portal-login-icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  .portal-login-lockup h1 {
+    font-size: 26px;
+  }
 }

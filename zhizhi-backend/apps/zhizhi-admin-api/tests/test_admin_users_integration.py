@@ -52,7 +52,7 @@ def test_list_tenant_admins_aggregates_members_in_tenant(tmp_path: Path) -> None
             json={
                 "tenant_id": "tenant-1",
                 "username": "ops",
-                "encrypted_password": transport.encrypt_for_transport("secret"),
+                "encrypted_password": transport.encrypt_for_transport("secret-pass-123"),
                 "display_name": "Operations",
             },
         )
@@ -115,7 +115,7 @@ def test_create_or_bind_admin_user_only_binds_tenant_member(tmp_path: Path) -> N
             json={
                 "tenant_id": "tenant-1",
                 "username": "OpsUser",
-                "encrypted_password": transport.encrypt_for_transport("new-secret"),
+                "encrypted_password": transport.encrypt_for_transport("new-secret-123"),
                 "display_name": "Ops",
                 "status": "active",
             },
@@ -171,7 +171,7 @@ def test_create_or_bind_admin_user_rejects_already_bound_identity(tmp_path: Path
             json={
                 "tenant_id": "tenant-1",
                 "username": "Ops",
-                "encrypted_password": transport.encrypt_for_transport("secret"),
+                "encrypted_password": transport.encrypt_for_transport("secret-pass-123"),
             },
         )
         assert first.status_code == 200
@@ -265,14 +265,14 @@ def test_tenant_admin_cannot_change_identity_shared_with_another_tenant(
 
 def test_reset_password_changes_login_password(tmp_path: Path) -> None:
     with _super_admin_client(tmp_path) as (client, runtime, headers):
-        user_id = _create_admin(client, runtime, headers, password="old-secret")
+        user_id = _create_admin(client, runtime, headers, password="old-secret-123")
         transport = runtime.password_transport
         assert isinstance(transport, RsaPasswordTransport)
         reset = client.post(
             f"/api/admin/users/{user_id}/reset-password",
             headers=headers,
             json={
-                "encrypted_password": transport.encrypt_for_transport("new-secret"),
+                "encrypted_password": transport.encrypt_for_transport("new-secret-123"),
                 "scope_type": "tenant",
                 "scope_tenant_id": "tenant-1",
             },
@@ -281,14 +281,14 @@ def test_reset_password_changes_login_password(tmp_path: Path) -> None:
             "/api/admin/auth/login",
             json={
                 "username": "opsuser",
-                "encrypted_password": transport.encrypt_for_transport("old-secret"),
+                "encrypted_password": transport.encrypt_for_transport("old-secret-123"),
             },
         )
         new_login = client.post(
             "/api/admin/auth/login",
             json={
                 "username": "oPsUsEr",
-                "encrypted_password": transport.encrypt_for_transport("new-secret"),
+                "encrypted_password": transport.encrypt_for_transport("new-secret-123"),
             },
         )
 
@@ -309,7 +309,7 @@ def test_scoped_admin_can_reset_password_for_admin_in_scope(tmp_path: Path) -> N
             "/api/admin/users/admin-local/reset-password",
             headers=_admin_headers(runtime, "admin-operator", "operator"),
             json={
-                "encrypted_password": transport.encrypt_for_transport("new-secret"),
+                "encrypted_password": transport.encrypt_for_transport("new-secret-123"),
                 "scope_type": "organization_unit",
                 "scope_tenant_id": "tenant-1",
                 "scope_organization_unit_id": "team-1",
@@ -317,7 +317,7 @@ def test_scoped_admin_can_reset_password_for_admin_in_scope(tmp_path: Path) -> N
         )
 
     assert response.status_code == 200
-    assert verify_password("new-secret", _admin_user(tmp_path, "admin-local").password_hash)
+    assert verify_password("new-secret-123", _admin_user(tmp_path, "admin-local").password_hash)
 
 
 def test_reset_self_admin_password_rejected(tmp_path: Path) -> None:
@@ -329,7 +329,7 @@ def test_reset_self_admin_password_rejected(tmp_path: Path) -> None:
             "/api/admin/users/admin-operator/reset-password",
             headers=_admin_headers(runtime, "admin-operator", "operator"),
             json={
-                "encrypted_password": transport.encrypt_for_transport("new-secret"),
+                "encrypted_password": transport.encrypt_for_transport("new-secret-123"),
                 "scope_type": "tenant",
                 "scope_tenant_id": "tenant-1",
             },
@@ -358,6 +358,155 @@ def test_admin_login_rejects_plaintext_password_field(tmp_path: Path) -> None:
         )
 
     assert response.status_code == 422
+
+
+def test_reactivating_initially_inactive_admin_activates_user_and_allows_login(
+    tmp_path: Path,
+) -> None:
+    with _super_admin_client(tmp_path) as (client, runtime, headers):
+        transport = runtime.password_transport
+        assert isinstance(transport, RsaPasswordTransport)
+        created = client.post(
+            "/api/admin/users/create-or-bind",
+            headers=headers,
+            json={
+                "tenant_id": "tenant-1",
+                "username": "dormant_admin",
+                "encrypted_password": transport.encrypt_for_transport("SecretPass123!"),
+                "display_name": "Dormant Admin",
+                "status": "inactive",
+            },
+        )
+        assert created.status_code == 200
+        user_id = created.json()["admin_user_id"]
+        assert _admin_user(tmp_path, user_id).status == "inactive"
+
+        # Cannot log in while inactive
+        blocked_login = client.post(
+            "/api/admin/auth/login",
+            json={
+                "username": "dormant_admin",
+                "encrypted_password": transport.encrypt_for_transport("SecretPass123!"),
+            },
+        )
+        assert blocked_login.status_code in {401, 403}
+
+        # Reactivate via tenant admin update endpoint
+        activated = client.patch(
+            f"/api/admin/users/{user_id}",
+            headers=headers,
+            json={
+                "status": "active",
+                "scope_type": "tenant",
+                "scope_tenant_id": "tenant-1",
+            },
+        )
+        assert activated.status_code == 200
+        assert activated.json()["status"] == "active"
+        assert _admin_user(tmp_path, user_id).status == "active"
+
+        # Now login succeeds
+        ok_login = client.post(
+            "/api/admin/auth/login",
+            json={
+                "username": "dormant_admin",
+                "encrypted_password": transport.encrypt_for_transport("SecretPass123!"),
+            },
+        )
+        assert ok_login.status_code == 200
+
+
+def test_non_super_tenant_admin_cannot_reactivate_globally_disabled_admin(
+    tmp_path: Path,
+) -> None:
+    with _super_admin_client(tmp_path) as (client, runtime, _):
+        _seed_scoped_admin_and_shared_target(tmp_path)
+        # Globally disable admin-shared (simulating super-admin global ban)
+        engine = create_engine(f"sqlite:///{tmp_path / 'zhizhi.db'}")
+        try:
+            with Session(engine) as session:
+                shared = session.get(AdminUserModel, "admin-shared")
+                assert shared is not None
+                shared.status = "inactive"
+                member = session.get(AdminTenantMemberModel, "shared-member-1")
+                assert member is not None
+                member.status = "inactive"
+                session.commit()
+        finally:
+            engine.dispose()
+
+        operator_headers = _admin_headers(runtime, "admin-operator", "operator", is_super=False)
+        response = client.patch(
+            "/api/admin/users/admin-shared",
+            headers=operator_headers,
+            json={
+                "status": "active",
+                "scope_type": "tenant",
+                "scope_tenant_id": "tenant-1",
+            },
+        )
+        assert response.status_code == 200
+        # Tenant membership may be toggled active, but global AdminUser remains inactive
+        assert _admin_member(tmp_path, "shared-member-1").status == "active"
+        assert _admin_user(tmp_path, "admin-shared").status == "inactive"
+        assert response.json()["status"] == "inactive"
+        assert response.json()["tenant_admin_status"] == "inactive"
+
+
+def test_updating_inactive_child_org_unit_metadata_under_inactive_parent_succeeds(
+    tmp_path: Path,
+) -> None:
+    with _super_admin_client(tmp_path) as (client, _, headers):
+        engine = create_engine(f"sqlite:///{tmp_path / 'zhizhi.db'}")
+        try:
+            with Session(engine) as session:
+                session.add_all(
+                    [
+                        OrganizationUnitModel(
+                            id="parent-inactive",
+                            tenant_id="tenant-1",
+                            external_key="PARENT_INACTIVE",
+                            normalized_external_key="PARENT_INACTIVE",
+                            storage_key="parent-inactive",
+                            name="Parent Inactive",
+                            unit_type="department",
+                            status="inactive",
+                        ),
+                        OrganizationUnitModel(
+                            id="child-inactive",
+                            tenant_id="tenant-1",
+                            parent_id="parent-inactive",
+                            external_key="CHILD_INACTIVE",
+                            normalized_external_key="CHILD_INACTIVE",
+                            storage_key="child-inactive",
+                            name="Child Inactive",
+                            unit_type="team",
+                            status="inactive",
+                            sort_order=1,
+                        ),
+                    ]
+                )
+                session.commit()
+        finally:
+            engine.dispose()
+
+        # Updating metadata (name/sort_order) of inactive child under inactive parent succeeds
+        meta_update = client.patch(
+            "/api/admin/org/organization-units/child-inactive",
+            headers=headers,
+            json={"name": "Child Renamed", "sort_order": 5},
+        )
+        assert meta_update.status_code == 200
+        assert meta_update.json()["name"] == "Child Renamed"
+        assert meta_update.json()["sort_order"] == 5
+
+        # Activating the child while its parent is still inactive must still be rejected
+        activate_attempt = client.patch(
+            "/api/admin/org/organization-units/child-inactive",
+            headers=headers,
+            json={"status": "active"},
+        )
+        assert activate_attempt.status_code == 422
 
 
 def test_admin_users_round_trip_matches_zhizhi_behavior(tmp_path: Path) -> None:
@@ -457,7 +606,7 @@ def test_admin_users_round_trip_matches_zhizhi_behavior(tmp_path: Path) -> None:
             f"/api/admin/users/{user_id}/reset-password",
             headers=headers,
             json={
-                "encrypted_password": transport.encrypt_for_transport("new-secret"),
+                "encrypted_password": transport.encrypt_for_transport("new-secret-123"),
                 "scope_type": "tenant",
                 "scope_tenant_id": "tenant-1",
             },
@@ -475,7 +624,7 @@ def test_admin_users_round_trip_matches_zhizhi_behavior(tmp_path: Path) -> None:
             assert user.email == "ops@example.com"
             assert user.display_name == "Operations 2"
             assert user.token_version == 1
-            assert verify_password("new-secret", user.password_hash)
+            assert verify_password("new-secret-123", user.password_hash)
             member = session.scalar(
                 select(AdminTenantMemberModel).where(
                     AdminTenantMemberModel.admin_user_id == user_id,
@@ -554,7 +703,7 @@ def test_admin_user_scope_and_shared_identity_guards_match_zhizhi_behavior(
             headers=headers,
             json={
                 **scope,
-                "encrypted_password": transport.encrypt_for_transport("replacement"),
+                "encrypted_password": transport.encrypt_for_transport("replacement-123"),
             },
         )
         assert self_reset.status_code == 403
@@ -646,7 +795,7 @@ def _create_admin(
     runtime: ZhizhiAdminApiRuntime,
     headers: dict[str, str],
     *,
-    password: str = "secret",
+    password: str = "secret-pass-123",
 ) -> str:
     transport = runtime.password_transport
     assert isinstance(transport, RsaPasswordTransport)

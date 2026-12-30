@@ -213,6 +213,11 @@ async def update_managed_scene(
     )
     current = context.current
     scene_name = validate_scene_name(current.name if name is None else name)
+    if current.source == "git" and scene_name != current.name:
+        raise ApplicationError(
+            ApplicationErrorKind.INVALID_INPUT,
+            "Git 同步场景不支持修改名称。",
+        )
     await ensure_scene_name_available(
         asset_repository,
         context.asset_scope,

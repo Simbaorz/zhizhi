@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
+import math
+import socket
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -82,8 +85,9 @@ def validate_provider_config(provider: str, provider_config: dict[str, Any]) -> 
 
 
 def normalize_provider_config(provider: str, provider_config: dict[str, Any]) -> dict[str, Any]:
+    _ = provider
     configured_context_window = context_window(provider_config)
-    return {**dict(provider_config), "context_window": configured_context_window}
+    return {"context_window": configured_context_window}
 
 
 def normalize_credentials(provider: str, credentials: dict[str, Any]) -> dict[str, str]:
@@ -197,6 +201,11 @@ def llm_secret_values(
 
 
 def validate_llm_endpoint_url(endpoint_url: str) -> None:
+    if any(ord(char) < 0x21 or ord(char) > 0x7E for char in endpoint_url):
+        raise ApplicationError(
+            ApplicationErrorKind.INVALID_INPUT,
+            "模型接口地址不能包含空白或控制字符。",
+        )
     try:
         parts = urlsplit(endpoint_url)
         _ = parts.port
@@ -213,6 +222,23 @@ def validate_llm_endpoint_url(endpoint_url: str) -> None:
             ApplicationErrorKind.INVALID_INPUT,
             "模型接口地址不能包含凭据或片段。",
         )
+    host = hostname.strip("[]")
+    literal_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            literal_ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            literal_ip = None
+    if literal_ip is not None:
+        from zhizhi_platform.mcp.client import is_forbidden_http_ip
+
+        if is_forbidden_http_ip(literal_ip):
+            raise ApplicationError(
+                ApplicationErrorKind.INVALID_INPUT,
+                "模型接口地址不允许使用受限或保留 IP 地址。",
+            )
 
 
 def context_window(provider_config: dict[str, Any]) -> int:
@@ -531,11 +557,13 @@ def stable_code(value: str) -> str:
 
 
 def _bounded_number(key: str, value: Any, minimum: float, maximum: float) -> float:
+    if isinstance(value, bool):
+        raise ApplicationError(ApplicationErrorKind.INVALID_INPUT, f"{key} 必须是数字。")
     try:
         number = float(value)
     except (TypeError, ValueError) as exc:
         raise ApplicationError(ApplicationErrorKind.INVALID_INPUT, f"{key} 必须是数字。") from exc
-    if number < minimum or number > maximum:
+    if not math.isfinite(number) or number < minimum or number > maximum:
         raise ApplicationError(
             ApplicationErrorKind.INVALID_INPUT,
             f"{key} 必须在 {minimum:g} 到 {maximum:g} 之间。",
@@ -544,6 +572,8 @@ def _bounded_number(key: str, value: Any, minimum: float, maximum: float) -> flo
 
 
 def _positive_int(key: str, value: Any, *, allow_zero: bool = False) -> int:
+    if isinstance(value, bool) or isinstance(value, float):
+        raise ApplicationError(ApplicationErrorKind.INVALID_INPUT, f"{key} 必须是整数。")
     try:
         number = int(value)
     except (TypeError, ValueError) as exc:

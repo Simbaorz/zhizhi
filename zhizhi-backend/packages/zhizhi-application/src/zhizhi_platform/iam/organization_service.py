@@ -263,6 +263,12 @@ class OrganizationAdminService:
         command: CreateOrganizationUnitCommand,
     ) -> dict[str, object]:
         await self._require_tenant_scope(session_user, tenant_id, "org.manage")
+        tenant = await _require_tenant(tenant_id, self.repository)
+        if tenant.status != ACTIVE_STATUS:
+            raise ApplicationError(
+                ApplicationErrorKind.INVALID_INPUT,
+                "Cannot create organization unit under an inactive tenant.",
+            )
         external_key = require_stable_code(command.external_key, "Organization external key")
         require_status(command.status)
         if (
@@ -299,6 +305,17 @@ class OrganizationAdminService:
         await self._require_tenant_scope(session_user, unit.tenant_id, "org.manage")
         if command.status is not None:
             require_status(command.status)
+            if (
+                command.status == INACTIVE_STATUS
+                and unit.status != INACTIVE_STATUS
+                and await self.repository.has_child_organization_units(
+                    organization_unit_id, active_only=True
+                )
+            ):
+                raise ApplicationError(
+                    ApplicationErrorKind.INVALID_INPUT,
+                    "Disable active child organization units first.",
+                )
         parent_id = unit.parent_id
         if command.parent_id_set:
             if command.parent_id == unit.id:
@@ -345,7 +362,8 @@ class OrganizationAdminService:
             )
         raise_if_organization_referenced(
             await self.repository.organization_reference_counts(
-                organization_unit_id=organization_unit_id
+                tenant_id=unit.tenant_id,
+                organization_unit_id=organization_unit_id,
             ),
             "Organization unit",
         )

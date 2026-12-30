@@ -80,13 +80,17 @@ def create_celery_app(
             SCENE_GIT_DISPATCH_TASK: {"queue": celery_settings.scene_git_queue},
         },
         task_annotations={
+            CHAT_MEDIA_CLEANUP_TASK: {
+                "soft_time_limit": min(celery_settings.scene_git_soft_time_limit_seconds, 120),
+                "time_limit": min(celery_settings.scene_git_time_limit_seconds, 150),
+            },
             SCENE_GIT_SYNC_TASK: {
                 "soft_time_limit": celery_settings.scene_git_soft_time_limit_seconds,
                 "time_limit": celery_settings.scene_git_time_limit_seconds,
             },
             SCENE_GIT_DISPATCH_TASK: {
-                "soft_time_limit": celery_settings.scene_git_soft_time_limit_seconds,
-                "time_limit": celery_settings.scene_git_time_limit_seconds,
+                "soft_time_limit": min(celery_settings.scene_git_soft_time_limit_seconds, 120),
+                "time_limit": min(celery_settings.scene_git_time_limit_seconds, 150),
             },
         },
         broker_transport_options=celery_transport_options(
@@ -123,6 +127,23 @@ def _shutdown_worker_process(**_kwargs: Any) -> None:
     shutdown_worker_process_runtime()
 
 
+def _on_task_prerun(task_id: str | None = None, task: Any = None, **_kwargs: Any) -> None:
+    from zhizhi_worker.runtime import record_worker_task_started
+
+    record_worker_task_started(task_id, getattr(task, "name", None))
+
+
+def _on_task_postrun(
+    task_id: str | None = None,
+    task: Any = None,
+    state: str | None = None,
+    **_kwargs: Any,
+) -> None:
+    from zhizhi_worker.runtime import record_worker_task_finished
+
+    record_worker_task_finished(task_id, getattr(task, "name", None), state=state)
+
+
 def _register_worker_process_signals() -> None:
     signals = import_module("celery.signals")
 
@@ -135,6 +156,16 @@ def _register_worker_process_signals() -> None:
         _shutdown_worker_process,
         weak=False,
         dispatch_uid="zhizhi-worker-process-shutdown",
+    )
+    signals.task_prerun.connect(
+        _on_task_prerun,
+        weak=False,
+        dispatch_uid="zhizhi-worker-task-prerun",
+    )
+    signals.task_postrun.connect(
+        _on_task_postrun,
+        weak=False,
+        dispatch_uid="zhizhi-worker-task-postrun",
     )
 
 

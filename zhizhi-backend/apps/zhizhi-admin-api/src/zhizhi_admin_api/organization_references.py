@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from zhizhi.assets import SharedAssetModel
 
+from zhizhi_platform.agents.models import AgentModel, DefaultAgentModel
 from zhizhi_platform.data_source.repository import (
     DataSourceBindingModel,
     DataSourceEntitlementModel,
@@ -26,6 +27,8 @@ from zhizhi_platform.llm.adapters.mysql.models import (
     LLMBindingModel,
     LLMEntitlementModel,
 )
+from zhizhi_platform.resource_access.models import ResourceGrantModel
+from zhizhi_platform.resource_access.repository import shared_root_id
 from zhizhi_platform.workspace.adapters.mysql.models import (
     BackgroundJobModel,
 )
@@ -91,6 +94,13 @@ class MysqlOrganizationReferenceQuery:
                     WorkspaceSceneGitConfigModel,
                     WorkspaceSceneGitConfigModel.tenant_id == tenant_id,
                 ),
+                ("agents", AgentModel, AgentModel.tenant_id == tenant_id),
+                ("default_agents", DefaultAgentModel, DefaultAgentModel.tenant_id == tenant_id),
+                (
+                    "resource_grants",
+                    ResourceGrantModel,
+                    ResourceGrantModel.tenant_id == tenant_id,
+                ),
                 (
                     "background_jobs",
                     BackgroundJobModel,
@@ -135,11 +145,36 @@ class MysqlOrganizationReferenceQuery:
             for model, name in (
                 (DataSourceEntitlementModel, "data_source_entitlements"),
                 (DataSourceBindingModel, "data_source_bindings"),
+                (DefaultAgentModel, "default_agents"),
             ):
                 conditions = [model.organization_unit_id == organization_unit_id]
                 if tenant_id:
                     conditions.append(model.tenant_id == tenant_id)
                 add_count(name, model, *conditions)
+            grant_target_cond = ResourceGrantModel.organization_unit_id == organization_unit_id
+            if tenant_id:
+                files_resource_id = shared_root_id(
+                    tenant_id, "organization_unit", organization_unit_id
+                )
+                grant_conditions = [
+                    ResourceGrantModel.tenant_id == tenant_id,
+                    or_(
+                        grant_target_cond,
+                        and_(
+                            ResourceGrantModel.resource_type == "files",
+                            ResourceGrantModel.resource_id == files_resource_id,
+                        ),
+                    ),
+                ]
+            else:
+                grant_conditions = [grant_target_cond]
+            add_count("resource_grants", ResourceGrantModel, *grant_conditions)
+            agent_conditions = [
+                AgentModel.owner_organization_unit_id == organization_unit_id
+            ]
+            if tenant_id:
+                agent_conditions.append(AgentModel.tenant_id == tenant_id)
+            add_count("agents", AgentModel, *agent_conditions)
 
         return await self._load_nonzero_counts(count_queries)
 
@@ -188,6 +223,8 @@ class MysqlOrganizationReferenceQuery:
         for model, name in (
             (DataSourceEntitlementModel, "data_source_entitlements"),
             (DataSourceBindingModel, "data_source_bindings"),
+            (DefaultAgentModel, "default_agents"),
+            (ResourceGrantModel, "resource_grants"),
         ):
             count_queries.append(
                 (
@@ -199,7 +236,52 @@ class MysqlOrganizationReferenceQuery:
                     ),
                 )
             )
-        return await self._load_nonzero_counts(count_queries)
+        count_queries.append(
+            (
+                "_files_grants_in_tenant",
+                count(
+                    ResourceGrantModel,
+                    ResourceGrantModel.tenant_id == tenant_id,
+                    ResourceGrantModel.resource_type == "files",
+                ),
+            )
+        )
+        count_queries.append(
+            (
+                "agents",
+                count(
+                    AgentModel,
+                    AgentModel.tenant_id == tenant_id,
+                    AgentModel.owner_organization_unit_id.in_(removed_organization_unit_ids),
+                ),
+            )
+        )
+        counts = await self._load_nonzero_counts(count_queries)
+        has_files_grants = counts.pop("_files_grants_in_tenant", 0)
+        if has_files_grants:
+            async with self._sessions() as session:
+                removed_ids_list = tuple(await session.scalars(removed_organization_unit_ids))
+                if removed_ids_list:
+                    removed_files_ids = tuple(
+                        shared_root_id(tenant_id, "organization_unit", unit_id)
+                        for unit_id in removed_ids_list
+                    )
+                    extra_files = int(
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(ResourceGrantModel)
+                            .where(
+                                ResourceGrantModel.tenant_id == tenant_id,
+                                ResourceGrantModel.resource_type == "files",
+                                ResourceGrantModel.resource_id.in_(removed_files_ids),
+                                ResourceGrantModel.organization_unit_id.not_in(removed_ids_list),
+                            )
+                        )
+                        or 0
+                    )
+                    if extra_files:
+                        counts["resource_grants"] = counts.get("resource_grants", 0) + extra_files
+        return counts
 
     async def _load_nonzero_counts(
         self,

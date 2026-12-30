@@ -136,6 +136,9 @@ class MysqlAdminOrgReadRepository:
                     )
                 )
             )
+        units_by_tenant: dict[str, list[OrganizationUnitModel]] = {}
+        for unit in units:
+            units_by_tenant.setdefault(unit.tenant_id, []).append(unit)
         visible_tenants = None
         visible_units: set[str] | None = None
         if visible_scopes is not None:
@@ -152,12 +155,37 @@ class MysqlAdminOrgReadRepository:
                 for scope in visible_scopes
                 if scope.scope_organization_unit_id
             }
+            # Include all active descendants of granted organization units so intermediate
+            # OU admins can manage and delegate to subordinate scopes.
+            granted_root_ids = {
+                (scope.scope_tenant_id, scope.scope_organization_unit_id)
+                for scope in visible_scopes
+                if scope.scope_type is AdminScopeType.ORGANIZATION_UNIT
+                and scope.scope_organization_unit_id
+            }
+            for tenant_id_key, tenant_unit_rows in units_by_tenant.items():
+                if tenant_id_key in tenant_wide:
+                    continue
+                children_by_parent: dict[str, list[str]] = {}
+                for row in tenant_unit_rows:
+                    if row.parent_id:
+                        children_by_parent.setdefault(row.parent_id, []).append(row.id)
+                stack = [
+                    unit_id
+                    for t_id, unit_id in granted_root_ids
+                    if t_id == tenant_id_key
+                ]
+                seen_desc: set[str] = set()
+                while stack:
+                    curr = stack.pop()
+                    if curr in seen_desc:
+                        continue
+                    seen_desc.add(curr)
+                    visible_units.add(curr)
+                    stack.extend(children_by_parent.get(curr, ()))
         else:
             tenant_wide = set()
         nodes: list[ScopeCatalogNode] = []
-        units_by_tenant: dict[str, list[OrganizationUnitModel]] = {}
-        for unit in units:
-            units_by_tenant.setdefault(unit.tenant_id, []).append(unit)
         for tenant in tenants:
             if visible_tenants is not None and tenant.id not in visible_tenants:
                 continue

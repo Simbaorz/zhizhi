@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ArrowRight, Check } from "@element-plus/icons-vue";
 
+import BrandWordmark from "@/components/BrandWordmark.vue";
 import NavIcon from "@/components/NavIcon.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useDashboardStore, type DashboardStatus } from "@/stores/dashboard";
@@ -241,7 +242,8 @@ onBeforeUnmount(() => {
           <div class="hero-status-row">
             <span class="hero-live-pill">
               <i class="live-dot" />
-              <span>ZHIZHI STUDIO · 开源企业级 Agent 平台</span>
+              <BrandWordmark variant="zhizhi" />
+              <span class="hero-live-pill-meta">STUDIO · 开源企业级 Agent 平台</span>
             </span>
             <span class="hero-tenant-pill">当前租户 · {{ tenantLabel }}</span>
           </div>
@@ -330,7 +332,9 @@ onBeforeUnmount(() => {
         <div class="flow-center-hub" @click="go('/agents')">
           <div class="hub-top-tag">
             <span class="hub-badge-dot" />
-            <span>CORE ENGINE · GEWU HARNESS</span>
+            <span>CORE ENGINE ·</span>
+            <BrandWordmark variant="gewu" />
+            <span>HARNESS</span>
           </div>
           <div class="hub-main-row">
             <span class="hub-emblem">

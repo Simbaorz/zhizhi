@@ -19,6 +19,7 @@ import AppPanel from "@/components/AppPanel.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import NavIcon from "@/components/NavIcon.vue";
 import NoticeStack from "@/components/NoticeStack.vue";
+import TenantSwitcher from "@/components/TenantSwitcher.vue";
 import { useAdminTenantMemberStore } from "@/stores/adminTenantMember";
 import { useAuthStore } from "@/stores/auth";
 import { useNavigationStore } from "@/stores/navigation";
@@ -34,6 +35,7 @@ import {
   scopeKey,
   tenantScopeDisplayLabel,
 } from "@/utils/scope";
+import { buildTenantSwitcherOptions } from "@/utils/tenantSwitcher";
 import { formatDate } from "@/utils/format";
 
 const route = useRoute();
@@ -99,6 +101,9 @@ const currentTenantLabel = computed(() => {
   const scope = scopeRefs.currentTenantScope.value;
   return scope ? tenantScopeDisplayLabel(scope, scopeRefs.nodes.value) : "未选择租户";
 });
+const tenantSwitcherOptions = computed(() =>
+  buildTenantSwitcherOptions(scopeRefs.currentTenantOptions.value, scopeRefs.nodes.value),
+);
 const activeBreadcrumbScope = computed(() => {
   if (route.path === "/skills" || route.path === "/scenes") {
     return scopeRefs.selectedAssetTenantScope.value;
@@ -362,10 +367,6 @@ function selectCurrentTenant(tenantId: string): void {
   scopeStore.setCurrentTenantScope(nextScope);
 }
 
-function handleCurrentTenantChange(value: string | number | boolean): void {
-  selectCurrentTenant(String(value));
-}
-
 watch(
   () => authRefs.user.value?.id,
   async (userId) => {
@@ -554,26 +555,11 @@ onMounted(async () => {
           <el-button class="topbar-menu-button" text @click="uiRefs.mobileSidebarOpen.value = !uiRefs.mobileSidebarOpen.value">
             菜单
           </el-button>
-          <el-select
+          <TenantSwitcher
             :model-value="scopeRefs.currentTenantId.value"
-            :disabled="scopeRefs.currentTenantOptions.value.length === 0"
-            :title="currentTenantLabel"
-            :placeholder="scopeRefs.currentTenantOptions.value.length === 0 ? '暂无可用租户' : '未选择租户'"
-            class="topbar-tenant-select"
-            size="small"
-            @change="handleCurrentTenantChange"
-          >
-            <template #prefix>
-              <span class="topbar-tenant-prefix">租户</span>
-            </template>
-            <el-option v-if="scopeRefs.currentTenantOptions.value.length === 0" value="" label="暂无可用租户" />
-            <el-option
-              v-for="scope in scopeRefs.currentTenantOptions.value"
-              :key="scope.scope_tenant_id"
-              :value="scope.scope_tenant_id"
-              :label="tenantScopeDisplayLabel(scope, scopeRefs.nodes.value)"
-            />
-          </el-select>
+            :options="tenantSwitcherOptions"
+            @select="selectCurrentTenant"
+          />
 
           <el-tooltip content="刷新数据" placement="bottom">
             <el-button

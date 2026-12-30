@@ -82,15 +82,20 @@
 .hero-live-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 11px;
+  gap: 8px;
+  padding: 5px 13px 5px 11px;
   border: 1px solid #d5dbf7;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
   color: var(--accent);
   font-size: 11.5px;
   font-weight: 680;
   letter-spacing: 0.03em;
+}
+
+.hero-live-pill-meta {
+  color: var(--text-secondary);
+  font-weight: 620;
 }
 
 .live-dot {
@@ -282,8 +287,9 @@
 .hub-top-tag {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--accent);

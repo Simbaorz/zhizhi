@@ -94,34 +94,34 @@ describe("buildTenantSwitcherOptions", () => {
 });
 
 describe("tenantOptionMetaText", () => {
-  it("avoids duplicating text when code equals name and falls back to distinct tenantId", () => {
+  it("always displays tenant_code when present (including when same as name) and never falls back to raw tenantId", () => {
     expect(
       tenantOptionMetaText({
-        tenantId: "t-1",
+        tenantId: "316dcbe7f9914c8684d08fad459690cc",
         name: "cBSS",
         code: "cbss-core",
         badge: "cB",
-        searchText: "cbss cbss-core t-1",
+        searchText: "cbss cbss-core 316dcbe7f9914c8684d08fad459690cc",
       }),
     ).toBe("cbss-core");
 
     expect(
       tenantOptionMetaText({
-        tenantId: "t-1",
+        tenantId: "316dcbe7f9914c8684d08fad459690cc",
         name: "cBSS",
         code: "cBSS",
         badge: "cB",
-        searchText: "cbss t-1",
+        searchText: "cbss 316dcbe7f9914c8684d08fad459690cc",
       }),
-    ).toBe("t-1");
+    ).toBe("cBSS");
 
     expect(
       tenantOptionMetaText({
-        tenantId: "cBSS",
+        tenantId: "316dcbe7f9914c8684d08fad459690cc",
         name: "cBSS",
-        code: "cBSS",
+        code: "",
         badge: "cB",
-        searchText: "cbss",
+        searchText: "cbss 316dcbe7f9914c8684d08fad459690cc",
       }),
     ).toBe("");
   });

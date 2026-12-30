@@ -63,7 +63,7 @@ export function buildTenantSwitcherOptions(
     const tenantCode = node?.tenant_code?.trim() || "";
 
     const name = tenantName || label || tenantCode || tenantId;
-    const code = tenantCode || (tenantId !== name ? tenantId : "");
+    const code = tenantCode;
     const badge = deriveTenantMonogram(name, code);
     const searchText = Array.from(new Set([name, code, tenantId].filter(Boolean)))
       .join(" ")
@@ -82,13 +82,7 @@ export function buildTenantSwitcherOptions(
 }
 
 export function tenantOptionMetaText(option: TenantSwitcherOption): string {
-  if (option.code && option.code !== option.name) {
-    return option.code;
-  }
-  if (option.tenantId && option.tenantId !== option.name) {
-    return option.tenantId;
-  }
-  return "";
+  return option.code.trim();
 }
 
 export function filterTenantSwitcherOptions(

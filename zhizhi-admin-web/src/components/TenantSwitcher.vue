@@ -322,7 +322,7 @@ watch(isDisabled, (disabled) => {
 
       <div class="tenant-switcher-section-head">
         <span>可切换租户</span>
-        <span>点击切换工作空间</span>
+        <span>点击切换租户</span>
       </div>
 
       <div

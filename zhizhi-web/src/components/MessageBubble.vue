@@ -13,6 +13,7 @@ import {
 import { computed, ref, watch } from "vue";
 
 import { attachmentUrl, getSubagentMessages } from "@/api/client";
+import AnswerFeedbackAction from "@/components/AnswerFeedbackAction.vue";
 import MarkdownPreview from "@/components/MarkdownPreview.vue";
 import type {
   AgentSession,
@@ -20,6 +21,7 @@ import type {
   ChatMessage,
   RunTimingView,
   SlashTarget,
+  TurnFeedbackOptions,
   TurnFeedbackRecord,
 } from "@/types";
 import { formatRunTimingSummary, formatRunTimingTooltip } from "@/utils/messages";
@@ -28,16 +30,14 @@ const props = defineProps<{
   message: ChatMessage;
   session: AgentSession;
   feedback?: TurnFeedbackRecord | null;
+  feedbackOptions?: TurnFeedbackOptions | null;
+  ensureFeedbackOptions?: () => Promise<void>;
+  submitFeedback?: (runId: string, errorTypes: string[], correctionText: string) => Promise<void>;
   runTiming?: RunTimingView;
 }>();
 
 const runTimingLabel = computed(() => formatRunTimingSummary(props.runTiming));
 const runTimingTooltip = computed(() => formatRunTimingTooltip(props.runTiming));
-
-const emit = defineEmits<{
-  feedbackUp: [runId: string];
-  feedbackDown: [runId: string];
-}>();
 
 const expanded = ref(false);
 const subagentMessages = ref<ChatMessage[] | null>(null);
@@ -80,6 +80,12 @@ const toolTitle = computed(() => ({
   query_business_data: "查询业务数据",
   delegate_agent: "委派子智能体",
 } as Record<string, string>)[toolName.value] || toolName.value);
+const toolArguments = computed(() => recordValue(props.message.payload.arguments));
+const toolResult = computed(() => recordValue(props.message.payload.tool_result ?? props.message.payload.result));
+const hasToolResult = computed(
+  () => Object.hasOwn(props.message.payload, "tool_result") || props.message.kind === "tool_result",
+);
+const toolFailed = computed(() => Boolean(props.message.payload.tool_is_error || props.message.payload.is_error));
 const childConversationId = computed(() =>
   textValue(
     props.message.payload.child_conversation_id
@@ -151,12 +157,6 @@ async function loadSubagentTrace(): Promise<void> {
     }
   }
 }
-const toolArguments = computed(() => recordValue(props.message.payload.arguments));
-const toolResult = computed(() => recordValue(props.message.payload.tool_result ?? props.message.payload.result));
-const hasToolResult = computed(
-  () => Object.hasOwn(props.message.payload, "tool_result") || props.message.kind === "tool_result",
-);
-const toolFailed = computed(() => Boolean(props.message.payload.tool_is_error || props.message.payload.is_error));
 const toolSummary = computed(() => {
   if (!hasToolResult.value) return "智能体正在执行";
   if (toolFailed.value) return "执行未完成";
@@ -315,24 +315,31 @@ function numberValue(value: unknown): number {
 
     <el-card v-else-if="isAssistant" class="assistant-message-card" shadow="never">
       <MarkdownPreview :model-value="message.content" />
-      <div v-if="showFeedbackBar || runTimingLabel" class="assistant-feedback-bar">
-        <template v-if="showFeedbackBar">
-          <template v-if="feedback">
-            <span class="feedback-submitted">
-              {{ feedback.rating === "up" ? "已点赞" : "已反馈改进建议" }}
+      <AnswerFeedbackAction
+        v-if="showFeedbackBar"
+        :run-id="message.run_id"
+        :submitted="Boolean(feedback)"
+        :options="feedbackOptions"
+        :ensure-options="ensureFeedbackOptions"
+        :submit="submitFeedback"
+      >
+        <template v-if="runTimingLabel" #trailing>
+          <el-tooltip
+            :content="runTimingTooltip"
+            :disabled="!runTimingTooltip"
+            placement="top"
+          >
+            <span
+              class="run-timing-badge"
+              :class="{ 'has-timing-detail': Boolean(runTimingTooltip) }"
+            >
+              {{ runTimingLabel }}
             </span>
-          </template>
-          <template v-else>
-            <button type="button" class="feedback-btn" title="回答有帮助" @click="emit('feedbackUp', message.run_id)">
-              👍 有帮助
-            </button>
-            <button type="button" class="feedback-btn" title="反馈问题" @click="emit('feedbackDown', message.run_id)">
-              👎 需改进
-            </button>
-          </template>
+          </el-tooltip>
         </template>
+      </AnswerFeedbackAction>
+      <div v-else-if="runTimingLabel" class="assistant-feedback-bar">
         <el-tooltip
-          v-if="runTimingLabel"
           :content="runTimingTooltip"
           :disabled="!runTimingTooltip"
           placement="top"
@@ -437,9 +444,6 @@ function numberValue(value: unknown): number {
 .assistant-feedback-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-weak); }
 .assistant-feedback-bar .run-timing-badge { margin-left: auto; }
 .subagent-trace-timing { margin-bottom: 4px; }
-.feedback-btn { border: 1px solid var(--border-weak); background: transparent; border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--text-secondary); cursor: pointer; }
-.feedback-btn:hover { border-color: var(--accent, #5b5bd6); color: var(--accent, #5b5bd6); }
-.feedback-submitted { font-size: 12px; color: var(--text-secondary); }
 .subagent-trace-section { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
 .subagent-trace-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
 .subagent-trace-item { display: flex; gap: 6px; }

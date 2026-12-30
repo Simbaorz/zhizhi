@@ -1,4 +1,6 @@
 import json
+import time
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -287,3 +289,116 @@ async def test_stream_resume_forwards_cursor_and_last_event_id(gateway):
     assert dict(forwarded.url.params)["after_id"] == "1700000000000-1"
     assert dict(forwarded.url.params)["principal_id"] == created["id"]
     assert forwarded.headers.get("last-event-id") == "1700000000000-1"
+
+
+async def test_conversations_time_range_filter_and_pagination(tmp_path):
+    platform = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/platform.db")
+    portal = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/portal.db")
+    async with platform.begin() as db:
+        await db.execute(
+            text(
+                "CREATE TABLE zhizhi_tenant (id TEXT,tenant_code TEXT,tenant_name TEXT,status TEXT)"
+            )
+        )
+        await db.execute(text("INSERT INTO zhizhi_tenant VALUES ('t1','DEMO','Demo','active')"))
+        await db.execute(
+            text(
+                "CREATE TABLE zhizhi_organization_unit (id TEXT,tenant_id TEXT,parent_id TEXT,name TEXT,sort_order INTEGER,status TEXT)"
+            )
+        )
+        await db.execute(
+            text(
+                "CREATE TABLE zhizhi_admin_user (id TEXT,username TEXT,normalized_username TEXT,display_name TEXT,email TEXT,password_hash TEXT,token_version INTEGER,is_super INTEGER,status TEXT)"
+            )
+        )
+        await db.execute(
+            text(
+                "INSERT INTO zhizhi_admin_user VALUES ('admin','admin','ADMIN','Admin','',:password,0,1,'active')"
+            ),
+            {"password": hash_password("test-password-123")},
+        )
+    http = httpx.AsyncClient(
+        base_url="http://agent.test",
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"ok": True})),
+    )
+    app = create_app(
+        settings=PortalSettings(cookie_secure=False),
+        platform_engine=platform,
+        portal_engine=portal,
+        password_transport=TestPasswords(),
+        http_client=http,
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://portal.test"
+        ) as client:
+            admin_headers = await login(client)
+            created = await account(client, admin_headers)
+            user_headers = await login(client, "demo", False)
+            scope_id = created["scopes"][0]["id"]
+            ids = []
+            for _ in range(4):
+                row = (
+                    await client.post(
+                        "/api/conversations",
+                        headers=user_headers,
+                        json={"scope_id": scope_id},
+                    )
+                ).json()
+                ids.append(row["id"])
+
+            now = time.time()
+            # Set ages: ids[0]=10 days ago, ids[1]=5 days ago, ids[2]=2 days ago, ids[3]=1 hour ago
+            timestamps = [
+                now - 10 * 86400,
+                now - 5 * 86400,
+                now - 2 * 86400,
+                now - 3600,
+            ]
+            async with portal.begin() as db:
+                for conv_id, ts in zip(ids, timestamps, strict=True):
+                    await db.execute(
+                        text("UPDATE portal_conversation SET updated_at=:ts WHERE id=:id"),
+                        {"ts": ts, "id": conv_id},
+                    )
+
+            start_3d = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+            recent = (
+                await client.get(
+                    "/api/conversations",
+                    params={"start_time": start_3d, "limit": 1, "offset": 0},
+                )
+            ).json()
+            assert recent["total"] == 2
+            assert recent["has_more"] is True
+            assert [item["id"] for item in recent["items"]] == [ids[3]]
+
+            page2 = (
+                await client.get(
+                    "/api/conversations",
+                    params={"start_time": start_3d, "limit": 1, "offset": 1},
+                )
+            ).json()
+            assert page2["total"] == 2
+            assert page2["has_more"] is False
+            assert [item["id"] for item in page2["items"]] == [ids[2]]
+
+            mid_start = (datetime.now(UTC) - timedelta(days=6)).isoformat()
+            mid_end = (datetime.now(UTC) - timedelta(days=4)).isoformat()
+            bounded = (
+                await client.get(
+                    "/api/conversations",
+                    params={"start_time": mid_start, "end_time": mid_end},
+                )
+            ).json()
+            assert bounded["total"] == 1
+            assert [item["id"] for item in bounded["items"]] == [ids[1]]
+
+            bad_fmt = await client.get("/api/conversations", params={"start_time": "not-a-date"})
+            assert bad_fmt.status_code == 400
+            bad_order = await client.get(
+                "/api/conversations",
+                params={"start_time": mid_end, "end_time": mid_start},
+            )
+            assert bad_order.status_code == 400
+    await http.aclose()

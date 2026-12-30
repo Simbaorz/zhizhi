@@ -200,6 +200,8 @@ body.form-drawer-open .admin-topbar {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .tenant-switcher-trigger-placeholder {
@@ -219,7 +221,9 @@ body.form-drawer-open .admin-topbar {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 1;
+  flex: 0 100 auto;
+  max-width: 42%;
+  min-width: 0;
 }
 
 .tenant-switcher-trigger-indicators {

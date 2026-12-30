@@ -228,11 +228,6 @@ async function submit(): Promise<void> {
           <span>{{ authStore.loading ? "正在验证身份..." : "登录控制台" }}</span>
           <el-icon v-if="!authStore.loading" class="auth-submit-arrow"><ArrowRight /></el-icon>
         </button>
-
-        <div class="auth-card-foot">
-          <span class="foot-dot" />
-          <span>RSA 传输加密 · RBAC 多租户权限隔离</span>
-        </div>
       </form>
     </section>
   </main>
@@ -581,24 +576,6 @@ async function submit(): Promise<void> {
 
 .auth-submit-btn:hover:not(:disabled) .auth-submit-arrow {
   transform: translateX(3px);
-}
-
-.auth-card-foot {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding-top: 16px;
-  border-top: 1px solid #eef2f8;
-  font-size: 12px;
-  color: #94a3b8;
-}
-
-.foot-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #14b8a6;
 }
 
 /* ---------- Responsive ---------- */

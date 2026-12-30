@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import zhCn from "element-plus/es/locale/lang/zh-cn";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ChatDotRound, CircleCloseFilled, Edit, FolderRemove, Lock, Plus, RefreshLeft, Right, Service, SwitchButton, User } from "@element-plus/icons-vue";
+import { Calendar, ChatDotRound, CircleCloseFilled, Edit, FolderRemove, Lock, Plus, RefreshLeft, Right, Service, SwitchButton, User } from "@element-plus/icons-vue";
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 
 import assistantIconUrl from "@/assets/zhizhi-logo.png";
@@ -11,6 +11,13 @@ import { useChat } from "@/composables/useChat";
 import { changePassword, createConversation, currentAccount, getConversation, listConversations, listScopes, login, logout, updateConversation, setUnauthorizedHandler } from "@/api/client";
 import type { PortalAccount, PortalConversation, PortalScope } from "@/api/client";
 import type { AgentSession, SlashTarget } from "@/types";
+import {
+  CONVERSATION_TIME_PRESETS,
+  defaultCustomDateRange,
+  isDateRangeIncludingToday,
+  resolveConversationTimeRange,
+  type ConversationTimePreset,
+} from "@/utils/conversationFilter";
 import {
   buildDisplayMessages,
   formatRunTimingSummary,
@@ -25,19 +32,21 @@ const {
   capabilities, imageSupportStatus, pendingAsk, runState,
   loading, loadingOlder, streaming, errorMessage, hasMoreMessages,
 } = chat;
-const feedbackDialogOpen = ref(false);
-const feedbackTargetRunId = ref("");
-const feedbackErrorTypes = ref<string[]>([]);
-const feedbackCorrectionText = ref("");
-const feedbackSubmitting = ref(false);
 const account = ref<PortalAccount | null>(null);
 const scopes = ref<PortalScope[]>([]);
 const selectedScopeId = ref("");
+const CONVERSATION_PAGE_SIZE = 20;
 const conversations = ref<PortalConversation[]>([]);
 const conversationView = ref<"recent" | "archived">("recent");
 const conversationViews = [{ label: "最近会话", value: "recent" }, { label: "已归档", value: "archived" }];
+const timePreset = ref<ConversationTimePreset>("3d");
+const customDateRange = ref<[string, string] | null>(null);
+const conversationPage = ref(1);
+const totalConversations = ref(0);
+const totalConversationPages = computed(() =>
+  Math.max(1, Math.ceil(totalConversations.value / CONVERSATION_PAGE_SIZE)),
+);
 const selectedConversation = ref<PortalConversation | null>(null);
-const moreConversations = ref(false);
 const loadingConversations = ref(false);
 let conversationListRequest = 0;
 const restoring = ref(true);
@@ -170,77 +179,21 @@ watch(lastAutoTitle, (updated) => {
   pendingTitleSyncs.set(conversationId, syncPromise);
 });
 
-const feedbackUpInFlight = new Set<string>();
-
-async function handleFeedbackUp(runId: string): Promise<void> {
-  if (!runId || feedbackUpInFlight.has(runId) || feedbackByRun.value[runId]) return;
-  feedbackUpInFlight.add(runId);
-  try {
-    await chat.submitFeedback(runId, "up", [], "");
-    ElMessage.success("感谢你的认可");
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "提交反馈失败");
-  } finally {
-    feedbackUpInFlight.delete(runId);
-  }
-}
-
-function resetFeedbackDialog(): void {
-  feedbackDialogOpen.value = false;
-  feedbackTargetRunId.value = "";
-  feedbackErrorTypes.value = [];
-  feedbackCorrectionText.value = "";
-  feedbackSubmitting.value = false;
-}
-
-function openFeedbackDown(runId: string): void {
-  feedbackTargetRunId.value = runId;
-  feedbackErrorTypes.value = [];
-  feedbackCorrectionText.value = "";
-  feedbackSubmitting.value = false;
-  feedbackDialogOpen.value = true;
-}
-
-async function submitFeedbackDown(): Promise<void> {
-  const targetRunId = feedbackTargetRunId.value;
-  const targetConvId = session.value?.conversation_id ?? "";
-  if (!targetRunId || !targetConvId || feedbackSubmitting.value) return;
-  feedbackSubmitting.value = true;
-  try {
-    await chat.submitFeedback(
-      targetRunId,
-      "down",
-      feedbackErrorTypes.value,
-      feedbackCorrectionText.value.trim(),
-    );
-    if (
-      feedbackTargetRunId.value === targetRunId
-      && session.value?.conversation_id === targetConvId
-    ) {
-      feedbackDialogOpen.value = false;
-      ElMessage.success("反馈已提交，感谢帮助我们持续改进");
-    }
-  } catch (error) {
-    if (
-      feedbackTargetRunId.value === targetRunId
-      && session.value?.conversation_id === targetConvId
-    ) {
-      ElMessage.error(error instanceof Error ? error.message : "提交反馈失败");
-    }
-  } finally {
-    if (
-      feedbackTargetRunId.value === targetRunId
-      && session.value?.conversation_id === targetConvId
-    ) {
-      feedbackSubmitting.value = false;
-    }
-  }
+async function handleSubmitFeedback(
+  runId: string,
+  errorTypes: string[],
+  correctionText: string,
+): Promise<void> {
+  await chat.submitFeedback(runId, "down", errorTypes, correctionText);
 }
 
 async function loadWorkspace(): Promise<void> {
   scopes.value = await listScopes();
   selectedScopeId.value = scopes.value[0]?.id ?? "";
   conversationView.value = "recent";
+  timePreset.value = "3d";
+  customDateRange.value = null;
+  conversationPage.value = 1;
   await refreshConversations();
   const lastId = window.localStorage.getItem("zhizhi-web-last-conversation");
   if (lastId) {
@@ -273,14 +226,16 @@ async function signOut(): Promise<void> {
 
 function clearWorkspace(): void {
   passwordDialogOpen.value = false;
-  resetFeedbackDialog();
   clearPasswordForm();
   account.value = null;
   conversationListRequest += 1;
   conversationView.value = "recent";
+  timePreset.value = "3d";
+  customDateRange.value = null;
+  conversationPage.value = 1;
+  totalConversations.value = 0;
   scopes.value = [];
   conversations.value = [];
-  moreConversations.value = false;
   loadingConversations.value = false;
   selectedConversation.value = null;
   pendingTitleSyncs.clear();
@@ -329,15 +284,31 @@ async function submitPasswordChange(): Promise<void> {
   }
 }
 
-async function refreshConversations(): Promise<void> {
+async function refreshConversations(targetPage = conversationPage.value): Promise<void> {
   const request = ++conversationListRequest;
   const archived = conversationView.value === "archived";
+  const pageNumber = Math.max(1, targetPage);
+  const offset = (pageNumber - 1) * CONVERSATION_PAGE_SIZE;
+  const { startTime, endTime } = resolveConversationTimeRange(timePreset.value, customDateRange.value);
   loadingConversations.value = true;
   try {
-    const page = await listConversations(0, archived);
+    const page = await listConversations({
+      offset,
+      limit: CONVERSATION_PAGE_SIZE,
+      archived,
+      startTime,
+      endTime,
+    });
     if (request !== conversationListRequest) return;
+    if (page.total > 0 && page.items.length === 0 && pageNumber > 1) {
+      const clampedPage = Math.max(1, Math.ceil(page.total / CONVERSATION_PAGE_SIZE));
+      conversationPage.value = clampedPage;
+      await refreshConversations(clampedPage);
+      return;
+    }
+    conversationPage.value = pageNumber;
     conversations.value = page.items;
-    moreConversations.value = page.has_more;
+    totalConversations.value = page.total;
   } catch (error) {
     if (request === conversationListRequest) ElMessage.error(error instanceof Error ? error.message : "会话列表加载失败");
   } finally {
@@ -346,24 +317,40 @@ async function refreshConversations(): Promise<void> {
 }
 
 async function switchConversationView(): Promise<void> {
+  conversationPage.value = 1;
   conversations.value = [];
-  moreConversations.value = false;
-  await refreshConversations();
+  totalConversations.value = 0;
+  await refreshConversations(1);
 }
 
-async function loadMoreConversations(): Promise<void> {
-  if (!moreConversations.value || loadingConversations.value) return;
-  const request = conversationListRequest;
-  const archived = conversationView.value === "archived";
-  loadingConversations.value = true;
-  try {
-    const page = await listConversations(conversations.value.length, archived);
-    if (request !== conversationListRequest) return;
-    conversations.value.push(...page.items);
-    moreConversations.value = page.has_more;
-  } finally {
-    if (request === conversationListRequest) loadingConversations.value = false;
+async function handleTimePresetChange(preset: ConversationTimePreset): Promise<void> {
+  timePreset.value = preset;
+  if (preset === "custom" && !customDateRange.value) {
+    customDateRange.value = defaultCustomDateRange();
   }
+  conversationPage.value = 1;
+  await refreshConversations(1);
+}
+
+async function handleCustomDateChange(): Promise<void> {
+  if (timePreset.value !== "custom") return;
+  if (!customDateRange.value) {
+    timePreset.value = "all";
+  }
+  conversationPage.value = 1;
+  await refreshConversations(1);
+}
+
+async function handleConversationPageChange(page: number): Promise<void> {
+  if (loadingConversations.value || page === conversationPage.value) return;
+  await refreshConversations(page);
+}
+
+async function showAllTimeConversations(): Promise<void> {
+  timePreset.value = "all";
+  customDateRange.value = null;
+  conversationPage.value = 1;
+  await refreshConversations(1);
 }
 
 function asSession(conversation: PortalConversation): AgentSession {
@@ -376,7 +363,6 @@ async function openConversation(conversation: PortalConversation): Promise<void>
   if (conversation.archived || streaming.value || loading.value) return;
   try {
     const nextSession = asSession(conversation);
-    resetFeedbackDialog();
     selectedConversation.value = conversation;
     selectedScopeId.value = conversation.scope_id;
     window.localStorage.setItem("zhizhi-web-last-conversation", conversation.id);
@@ -387,14 +373,23 @@ async function openConversation(conversation: PortalConversation): Promise<void>
   }
 }
 
+function ensureTodayVisibleInTimeFilter(): void {
+  if (timePreset.value === "custom" && !isDateRangeIncludingToday(customDateRange.value)) {
+    timePreset.value = "3d";
+    customDateRange.value = null;
+  }
+}
+
 async function startConversation(): Promise<void> {
   if (!selectedScopeId.value || streaming.value || loading.value) return;
   try {
     const conversation = await createConversation(selectedScopeId.value);
     if (conversationView.value === "archived") {
       conversationView.value = "recent";
-      await switchConversationView();
-    } else conversations.value.unshift(conversation);
+    }
+    ensureTodayVisibleInTimeFilter();
+    conversationPage.value = 1;
+    await refreshConversations(1);
     await openConversation(conversation);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "新建会话失败");
@@ -427,6 +422,7 @@ async function restoreConversation(conversation: PortalConversation): Promise<vo
   try {
     await updateConversation(conversation.id, { archived: false });
     conversationView.value = "recent";
+    ensureTodayVisibleInTimeFilter();
     await switchConversationView();
     ElMessage.success("会话已恢复");
   } catch (error) {
@@ -454,8 +450,9 @@ async function renameConversation(conversation: PortalConversation): Promise<voi
   try {
     const updated = await updateConversation(conversation.id, { title });
     manuallyRenamedIds.add(updated.id);
-    conversations.value = [updated, ...conversations.value.filter((item) => item.id !== updated.id)];
     if (selectedConversation.value?.id === updated.id) selectedConversation.value = updated;
+    ensureTodayVisibleInTimeFilter();
+    await refreshConversations(1);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "重命名失败");
   }
@@ -490,7 +487,8 @@ async function send(content: string, files: File[], slashTarget: SlashTarget | n
     await inFlightTitleSync;
   }
   if (!account.value) return;
-  await refreshConversations();
+  ensureTodayVisibleInTimeFilter();
+  await refreshConversations(1);
   if (sendingId && selectedConversation.value?.id === sendingId) {
     const updated = conversations.value.find((item) => item.id === sendingId);
     if (updated) selectedConversation.value = updated;
@@ -554,7 +552,39 @@ function scrollToBottom(): void {
         </div>
         <div class="portal-list-title">
           <el-segmented v-model="conversationView" :options="conversationViews" @change="switchConversationView" />
-          <el-tag type="info" effect="plain" round size="small">{{ conversations.length }} 条</el-tag>
+          <el-tag type="info" effect="plain" round size="small">{{ totalConversations }} 条</el-tag>
+        </div>
+        <div class="portal-time-filter">
+          <el-select
+            :model-value="timePreset"
+            size="small"
+            aria-label="按时间筛选会话"
+            :disabled="loadingConversations"
+            @change="handleTimePresetChange"
+          >
+            <template #prefix>
+              <el-icon><Calendar /></el-icon>
+            </template>
+            <el-option
+              v-for="item in CONVERSATION_TIME_PRESETS"
+              :key="item.value"
+              :value="item.value"
+              :label="item.label"
+            />
+          </el-select>
+          <el-date-picker
+            v-if="timePreset === 'custom'"
+            v-model="customDateRange"
+            type="daterange"
+            size="small"
+            unlink-panels
+            range-separator="至"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+            value-format="YYYY-MM-DD"
+            :disabled="loadingConversations"
+            @change="handleCustomDateChange"
+          />
         </div>
         <nav class="portal-conversation-list app-scrollbar" aria-label="会话记录">
           <div v-for="conversation in conversations" :key="conversation.id" :role="conversation.archived ? 'group' : 'button'"
@@ -572,10 +602,33 @@ function scrollToBottom(): void {
                 title="归档会话" aria-label="归档会话" :disabled="conversationRunning" @click.stop="archiveConversation(conversation)" />
             </span>
           </div>
-          <el-empty v-if="!conversations.length && !loadingConversations"
-            :description="conversationView === 'archived' ? '暂无已归档会话' : '暂无会话'" :image-size="60" />
-          <el-button v-if="moreConversations" text :loading="loadingConversations" @click="loadMoreConversations">加载更多</el-button>
+          <div v-if="!conversations.length && !loadingConversations" class="portal-empty-wrap">
+            <el-empty
+              :description="
+                timePreset !== 'all'
+                  ? (conversationView === 'archived' ? '该时间范围内暂无已归档会话' : '该时间范围内暂无会话')
+                  : (conversationView === 'archived' ? '暂无已归档会话' : '暂无会话')
+              "
+              :image-size="60"
+            />
+            <el-button v-if="timePreset !== 'all'" link type="primary" size="small" @click="showAllTimeConversations">
+              查看全部时间
+            </el-button>
+          </div>
         </nav>
+        <div v-if="totalConversations > CONVERSATION_PAGE_SIZE" class="portal-pagination">
+          <el-pagination
+            size="small"
+            layout="prev, slot, next"
+            :current-page="conversationPage"
+            :page-size="CONVERSATION_PAGE_SIZE"
+            :total="totalConversations"
+            :disabled="loadingConversations"
+            @current-change="handleConversationPageChange"
+          >
+            <span class="portal-pagination-status">{{ conversationPage }} / {{ totalConversationPages }}</span>
+          </el-pagination>
+        </div>
         <footer class="portal-account">
           <el-avatar class="portal-account-avatar" :size="34">{{ account.display_name.slice(0, 1) }}</el-avatar>
           <div class="portal-account-copy"><strong>{{ account.display_name }}</strong><small>{{ account.username }}</small></div>
@@ -657,9 +710,10 @@ function scrollToBottom(): void {
                   :message="message"
                   :session="session"
                   :feedback="message.run_id ? feedbackByRun[message.run_id] ?? null : null"
+                  :feedback-options="feedbackOptions"
+                  :ensure-feedback-options="chat.ensureFeedbackOptions"
+                  :submit-feedback="handleSubmitFeedback"
                   :run-timing="timingOwnerIds.has(message.message_id) && message.run_id ? runTimings[message.run_id] : undefined"
-                  @feedback-up="handleFeedbackUp"
-                  @feedback-down="openFeedbackDown"
                 />
                 <article v-if="conversationRunning && !pendingAsk" class="message-row message-row-running">
                   <el-avatar class="message-avatar" :size="34" shape="square"><el-icon :size="18"><Service /></el-icon></el-avatar>
@@ -722,36 +776,6 @@ function scrollToBottom(): void {
       <template #footer>
         <el-button @click="passwordDialogOpen = false">取消</el-button>
         <el-button type="primary" :loading="passwordSaving" @click="submitPasswordChange">保存并重新登录</el-button>
-      </template>
-    </el-dialog>
-    <el-dialog v-model="feedbackDialogOpen" title="反馈回答问题" width="460px" destroy-on-close>
-      <el-form label-position="top">
-        <el-form-item label="问题类型（可多选）">
-          <el-checkbox-group v-model="feedbackErrorTypes">
-            <el-checkbox
-              v-for="opt in feedbackOptions?.error_types ?? []"
-              :key="opt.label"
-              :value="opt.label"
-              style="display: block; margin-bottom: 6px"
-            >
-              {{ opt.label }}
-            </el-checkbox>
-          </el-checkbox-group>
-        </el-form-item>
-        <el-form-item label="补充说明或期望答案（可选）">
-          <el-input
-            v-model="feedbackCorrectionText"
-            type="textarea"
-            :rows="3"
-            placeholder="请告诉我们哪里可以做得更好"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="feedbackDialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="feedbackSubmitting" @click="submitFeedbackDown">
-          提交反馈
-        </el-button>
       </template>
     </el-dialog>
   </el-config-provider>

@@ -19,7 +19,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
@@ -106,6 +106,21 @@ def token_hash(value: str) -> str:
 
 def cookie_name(admin: bool, *, csrf: bool = False) -> str:
     return f"zhizhi_portal_{'admin' if admin else 'user'}_{'csrf' if csrf else 'session'}"
+
+
+def _parse_iso_timestamp(value: str | None) -> float | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    if not normalized:
+        return None
+    try:
+        parsed = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(400, "时间筛选格式无效") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
 
 
 def conversation_public(row: Conversation) -> dict[str, Any]:
@@ -521,9 +536,7 @@ def create_app(
         return await logout(request, response, admin=True)
 
     @app.post("/api/auth/password")
-    async def change_password(
-        payload: PasswordChange, request: Request, response: Response
-    ) -> Any:
+    async def change_password(payload: PasswordChange, request: Request, response: Response) -> Any:
         account = await current(request, mutate=True)
         attempt_key = token_hash(f"pwd:{account.id}")
         async with login_locks[int(attempt_key[:2], 16) % 64]:
@@ -599,9 +612,7 @@ def create_app(
             if payload.encrypted_password
             else None
         )
-        password_hash = (
-            await run_cpu_task(hash_password, password) if password else None
-        )
+        password_hash = await run_cpu_task(hash_password, password) if password else None
         async with AsyncExitStack() as stack:
             if id and password_hash:
                 await stack.enter_async_context(
@@ -687,23 +698,44 @@ def create_app(
     async def conversations(
         request: Request,
         offset: int = Query(0, ge=0),
-        limit: int = Query(50, ge=1, le=100),
+        limit: int = Query(20, ge=1, le=100),
         archived: bool = False,
+        start_time: str | None = Query(default=None),
+        end_time: str | None = Query(default=None),
     ) -> Any:
         account = await current(request)
+        start_ts = _parse_iso_timestamp(start_time)
+        end_ts = _parse_iso_timestamp(end_time)
+        if start_ts is not None and end_ts is not None and start_ts > end_ts:
+            raise HTTPException(400, "开始时间不能晚于结束时间")
+        conditions = [
+            Conversation.account_id == account.id,
+            Conversation.archived == archived,
+        ]
+        if start_ts is not None:
+            conditions.append(Conversation.updated_at >= start_ts)
+        if end_ts is not None:
+            conditions.append(Conversation.updated_at <= end_ts)
         async with app.state.sessions() as db:
+            total = int(
+                (await db.scalar(select(func.count()).select_from(Conversation).where(*conditions)))
+                or 0
+            )
             rows = (
                 await db.scalars(
                     select(Conversation)
-                    .where(Conversation.account_id == account.id, Conversation.archived == archived)
+                    .where(*conditions)
                     .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
                     .offset(offset)
-                    .limit(limit + 1)
+                    .limit(limit)
                 )
             ).all()
             return {
-                "items": [conversation_public(row) for row in rows[:limit]],
-                "has_more": len(rows) > limit,
+                "items": [conversation_public(row) for row in rows],
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "has_more": offset + len(rows) < total,
             }
 
     @app.post("/api/conversations", status_code=201)
@@ -740,9 +772,7 @@ def create_app(
                 if resp.status_code == 200:
                     payload = resp.json()
                     remote_title = (
-                        str(payload.get("title") or "").strip()
-                        if isinstance(payload, dict)
-                        else ""
+                        str(payload.get("title") or "").strip() if isinstance(payload, dict) else ""
                     )
                     remote_source = (
                         str(payload.get("title_source") or "").strip()
@@ -892,9 +922,7 @@ def create_app(
         try:
             results = await asyncio.gather(
                 *(
-                    app.state.http.get(
-                        f"/api/agent/{kind}", params=ctx, headers=candidate_headers
-                    )
+                    app.state.http.get(f"/api/agent/{kind}", params=ctx, headers=candidate_headers)
                     for kind in ("skills", "scenes")
                 )
             )

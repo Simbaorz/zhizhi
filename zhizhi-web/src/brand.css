@@ -73,19 +73,20 @@
 }
 
 .portal-conversation {
+  border: 1px solid transparent;
   border-radius: 10px;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .portal-conversation:hover {
-  background: #f0f0eb;
+  background: #f3f4fa;
 }
 
 .portal-conversation.active {
   background: var(--accent-soft);
+  border-color: #d4d8fa;
   color: var(--accent);
   font-weight: 650;
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .chat-workspace {

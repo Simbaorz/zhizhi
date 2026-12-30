@@ -403,6 +403,27 @@ export function useChat() {
     }
   }
 
+  let feedbackOptionsInFlight: Promise<void> | null = null;
+
+  async function ensureFeedbackOptions(): Promise<void> {
+    if (feedbackOptions.value) return;
+    if (feedbackOptionsInFlight) {
+      await feedbackOptionsInFlight;
+      return;
+    }
+    feedbackOptionsInFlight = getFeedbackOptions()
+      .then((options) => {
+        feedbackOptions.value = options;
+      })
+      .catch(() => {
+        // Keep optional feedback options non-blocking when fetch fails.
+      })
+      .finally(() => {
+        feedbackOptionsInFlight = null;
+      });
+    await feedbackOptionsInFlight;
+  }
+
   async function submitFeedback(
     runId: string,
     rating: "up" | "down",
@@ -1308,6 +1329,7 @@ export function useChat() {
     hasMoreMessages,
     bootstrap,
     selectAgent,
+    ensureFeedbackOptions,
     submitFeedback,
     refreshCatalogs,
     loadOlderMessages,

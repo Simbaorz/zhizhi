@@ -40,6 +40,14 @@ export interface PortalConversation {
   updated_at: string;
 }
 
+export interface PortalConversationPage {
+  items: PortalConversation[];
+  total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -133,10 +141,35 @@ export function listScopes(): Promise<PortalScope[]> {
   return fetchJson<PortalScope[]>("/api/scopes");
 }
 
-export function listConversations(offset = 0, archived = false): Promise<{ items: PortalConversation[]; has_more: boolean }> {
-  return fetchJson<{ items: PortalConversation[]; has_more: boolean }>("/api/conversations", {
-    query: { limit: 50, offset, archived: archived ? "true" : undefined },
-  });
+export async function listConversations(options?: {
+  offset?: number;
+  limit?: number;
+  archived?: boolean;
+  startTime?: string;
+  endTime?: string;
+}): Promise<PortalConversationPage> {
+  const offset = options?.offset ?? 0;
+  const limit = options?.limit ?? 20;
+  const response = await fetchJson<Partial<PortalConversationPage> & { items: PortalConversation[] }>(
+    "/api/conversations",
+    {
+      query: {
+        limit,
+        offset,
+        archived: options?.archived ? "true" : undefined,
+        start_time: options?.startTime,
+        end_time: options?.endTime,
+      },
+    },
+  );
+  const items = response.items ?? [];
+  return {
+    items,
+    total: typeof response.total === "number" ? response.total : offset + items.length,
+    offset: typeof response.offset === "number" ? response.offset : offset,
+    limit: typeof response.limit === "number" ? response.limit : limit,
+    has_more: Boolean(response.has_more),
+  };
 }
 
 export function createConversation(scopeId: string): Promise<PortalConversation> {

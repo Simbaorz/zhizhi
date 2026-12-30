@@ -1,99 +1,44 @@
-# Zhizhi Repository Instructions
+# Zhizhi 仓库总规范
 
-## Working Principles
+本仓库为单一 Git Monorepo，包含四个独立构建与部署的子工程，仓库根目录同时作为部署期 `PROJECT_HOME`，托管共享配置模板 `conf/` 与跨工程编排脚本 `scripts/`。
 
-- Think Before Coding: Before making changes, state the relevant assumptions, ambiguities, and tradeoffs. If missing context could materially change the result, ask instead of guessing.
-- Simplicity First: Use the smallest design and least code that solve the current requirement. Do not add abstractions, configuration, frameworks, or extension points for hypothetical needs.
-- Surgical Changes: Change only what is required to achieve the requested outcome. Do not refactor, reformat, remove comments, or optimize unrelated code.
-- Goal-Driven Execution: Translate the request into observable, verifiable outcomes. When behavior can be reproduced in a test, add or update that test before changing the implementation, then run the relevant checks.
-- No Legacy Compatibility: Do not preserve obsolete logic, data structures, database schemas, or API contracts. Ignore old data unless an explicit migration or cutover is requested.
+## 子工程入口
 
-## Repository Model
+修改具体子工程前，必须先读取该子工程根目录的 `AGENTS.md`。不为 `zhizhi-backend/apps/*` 或 `packages/*` 单独增设 `AGENTS.md`。
 
-This is one Git repository containing four independently buildable and deployable projects:
+| 子工程 | 职责定位 | 入口规范 |
+| --- | --- | --- |
+| `zhizhi-backend/` | Python `uv workspace` 后端（`zhizhi-application`、Web/Admin/Portal API、Worker、Data MCP、SQL 迁移） | `zhizhi-backend/AGENTS.md` |
+| `zhizhi-admin-web/` | 平台与租户管理控制台（Vue 3） | `zhizhi-admin-web/AGENTS.md` |
+| `zhizhi-web/` | Web API 试用客户端与企业集成参考实现（Vue 3） | `zhizhi-web/AGENTS.md` |
+| `zhizhi-portal-admin-web/` | 可选独立测试 Portal 账号管理后台（Vue 3） | `zhizhi-portal-admin-web/AGENTS.md` |
 
-- `zhizhi-backend/`: Python `uv workspace` containing the application layer, Web API, Admin API, Worker, independently deployed Data MCP, and optional test Portal service.
-- `zhizhi-admin-web/`: Vue management console for platform and tenant administrators.
-- `zhizhi-web/`: Lightweight Web API trial client and enterprise integration reference.
-- `zhizhi-portal-admin-web/`: Optional test-account console for the separate test Portal host.
+## 工作原则
 
-The repository root is the deployment `PROJECT_HOME`. It owns shared runtime configuration under
-`conf/` and cross-project development orchestration under `scripts/`. Project-specific build and
-test commands remain inside the project that owns them.
+- 先想后改：改动前明确假设、边界与取舍；关键上下文缺失时先向用户确认。
+- 简洁优先：用最小设计与最少代码完成需求，不为假设性扩展引入多余抽象。
+- 精准改动：只修改当前任务相关代码，不顺手重构或格式化无关文件。
+- 结果可验证：优先用测试复现与锁定行为，再修改实现并运行受影响工程的检查。
+- 不留历史包袱：除非明确要求迁移，不保留废弃逻辑、数据结构或旧 API 契约。
 
-The repository root is not a Node.js workspace. It must not contain a root `package.json`, `pnpm-lock.yaml`, or `pnpm-workspace.yaml`. Each frontend owns its package manifest, lockfile, package-manager version, commands, and dependency installation.
+## 架构与领域边界
 
-Do not create nested Git repositories. Do not commit dependency directories, virtual environments, build output, caches, credentials, real environment files, local databases, logs, or runtime data.
+- **依赖方向**：Zhizhi 依赖外部内核 `gewu`；不得把 `gewu` 拷贝/vendor 进本仓库，也不得让 `gewu` 反向依赖 Zhizhi。
+- **宿主机边界**：企业宿主应用负责终端用户鉴权、业务授权与可信租户/组织/主体上下文；Zhizhi 负责 Agent 能力配置、资源治理、Runtime 装配、持久化、管理流程与集成 API。
+- **仓库结构边界**：根目录不是 Node.js workspace，禁止在根目录新增 `package.json`、`pnpm-lock.yaml` 或 `pnpm-workspace.yaml`；禁止创建嵌套 Git 仓库。
+- **核心领域不变式**：
+  - 租户是强隔离边界，所有租户级数据与操作必须严格按租户隔离。
+  - 组织架构是任意深度树，禁止硬编码固定行政或组织层级。
+  - 资源授权（Entitlement）决定范围可用/可委派边界，资源绑定（Binding）决定实际执行选择；模型选择沿当前组织节点向上回溯至祖先与租户取最近有效绑定。
+  - 密钥与凭据仅在服务端解析，绝不返回给前端或 Runtime 调用方；Runtime Workspace 只读，ToolSet 走显式白名单，禁止暴露任意 Shell 执行或无限制写文件。
 
-## Architecture Boundaries
+## 变更与仓库卫生纪律
 
-- Zhizhi may depend on Gewu. Gewu must never depend on Zhizhi.
-- Gewu is an external Agent Runtime dependency and must not be copied or vendored into this repository.
-- The enterprise host application owns end-user authentication, business authorization, user-facing product flows, and the trusted tenant, organization, and principal context.
-- Zhizhi owns Agent capability configuration, resource governance, Runtime composition, persistence, management workflows, and the integration-facing Agent APIs.
-- `zhizhi-web` is a trial client and reference implementation. Do not turn it into a complete enterprise chat product, identity system, or administration console.
-- `zhizhi-admin-web` is the management console. Do not add end-user product flows to it.
+- 保留用户未提交的无关改动，每次提交聚焦单一清晰目标；仅在对应工程依赖变化时更新其锁文件。
+- 代码、注释、文档与界面文案统一保持 Zhizhi 术语，禁止残留外部来源项目或内部基础设施引用。
+- 严禁读取、打印、复制或提交真实凭据、`secrets/`、`.env`、本地 `conf/*.yml`、运行时数据（`var/`、`temp/` 等）。
+- **文档边界**：`docs/` 目录已纳入 `.gitignore`（仅用于本地归档设计图或参考文档，禁止 `git add -f` 强行提交）；QA 日志（如 `design-qa.md`）、审查草稿、一次性计划与临时截图等过程文档严禁放入子工程目录或提交到 Git。
 
-## Domain Invariants
+## 跨工程验证
 
-- Tenant is the isolation boundary. Every tenant-owned record and operation must remain tenant-scoped.
-- Organization units form an arbitrary-depth tree. Never encode fixed geographic or organizational levels.
-- Principals and groups may belong to organization units without changing the organization-tree model.
-- Resource entitlements define what a scope may use or delegate. Resource bindings define what is selected for execution.
-- Model selection uses the nearest valid binding while walking from the active organization unit toward its ancestors and tenant.
-- Runtime knowledge composes the tenant Workspace with every organization Workspace on the active path. Managed Scenes and Skills are tenant-scoped in the current release.
-- Credentials are resolved on the server and must never be returned to Runtime callers or frontend clients.
-- Runtime workspaces are read-only, and ToolSets use explicit allowlists. Do not expose shell execution or unrestricted file mutation.
-
-## Change Discipline
-
-- Preserve unrelated user changes and keep each commit focused on one coherent outcome.
-- Use `apply_patch` for manual edits. Do not edit generated files directly.
-- Update a lockfile only when its owning project's dependency metadata changes.
-- Keep source code, comments, documentation, package names, and user-facing terminology aligned with Zhizhi. Do not leave references to source projects or internal-only infrastructure.
-- Never read, print, copy, or commit real credentials or local configuration.
-- Add dependencies only when the requirement cannot be met clearly with the existing stack.
-
-## Verification
-
-Run checks only for the projects affected by the change. Run all four project suites for cross-cutting changes.
-
-From `zhizhi-admin-web/`:
-
-```bash
-corepack pnpm install --frozen-lockfile
-corepack pnpm test
-corepack pnpm run typecheck
-corepack pnpm run build
-```
-
-From `zhizhi-web/`:
-
-```bash
-corepack pnpm install --frozen-lockfile
-corepack pnpm test
-corepack pnpm run typecheck
-corepack pnpm run build
-```
-
-From `zhizhi-portal-admin-web/`:
-
-```bash
-corepack pnpm install --frozen-lockfile
-corepack pnpm test
-corepack pnpm run typecheck
-corepack pnpm run build
-```
-
-From `zhizhi-backend/`:
-
-```bash
-uv sync --all-packages --all-extras --all-groups --frozen
-uv run black apps packages --check
-uv run ruff check apps packages
-uv run mypy
-uv run pytest
-uv lock --check
-```
-
-Before finishing, run `git diff --check` and confirm that no generated, credential, or runtime files are included in the change.
+只运行受影响子工程的验证命令（详见各子工程 `AGENTS.md`）；跨工程改动需全部跑通。提交前执行 `git diff --check`，确认无生成物、凭据、运行时文件或过程文档混入变更。

@@ -126,3 +126,9 @@ celeryev.pid
 /volume/
 /uploads/
 /downloads/
+
+# Local documentation and transient process artifacts
+docs/
+.local-docs/
+design-qa.md
+*-qa.md

@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol
 
 from gewu_agent_runtime.builtins import SceneCatalog, SkillCatalog, SkillDocument
+from gewu_agent_runtime.compaction import CompactionPolicy
 from gewu_agent_runtime.llm import ChatModel
 from gewu_agent_runtime.media import ImagePayloadManager
 from gewu_agent_runtime.prompts import SystemPrompt, WorkspacePromptContext
@@ -33,6 +34,7 @@ from zhizhi_platform.data_source.resolution import DataSourceResolver
 from zhizhi_platform.iam import AccessScope, ScopeType
 from zhizhi_platform.mcp.images import McpImageRequestContext, McpImageStore
 from zhizhi_platform.mcp.runtime import ManagedMcpRuntime
+from zhizhi_platform.platform_config import PlatformConfigProvider
 from zhizhi_platform.prompt import (
     ZHIZHI_ASSISTANT_NAME,
     ZHIZHI_DEFAULT_LANGUAGE,
@@ -54,6 +56,7 @@ from zhizhi_platform.runtime_contracts import (
 from zhizhi_platform.workspace import ScopedBackendFactory
 
 logger = logging.getLogger(__name__)
+_UNSET: Any = object()
 
 
 class _FilteredSkillCatalog:
@@ -141,6 +144,10 @@ class ZhizhiCapabilityResolver:
         tool_runtime: ToolRuntimeBindings | None = None,
         max_iterations: int = 50,
         ask_timeout_seconds: int = 300,
+        business_data_max_result_bytes: int = 512 * 1024,
+        compaction_policy: CompactionPolicy | None = _UNSET,
+        compaction_max_output_tokens: int = 4096,
+        platform_config: PlatformConfigProvider | None = None,
         assistant_name: str = ZHIZHI_ASSISTANT_NAME,
         language: str = ZHIZHI_DEFAULT_LANGUAGE,
     ) -> None:
@@ -158,6 +165,13 @@ class ZhizhiCapabilityResolver:
         self._tool_runtime = tool_runtime or ToolRuntimeBindings()
         self._max_iterations = max_iterations
         self._ask_timeout_seconds = ask_timeout_seconds
+        self._business_data_max_result_bytes = business_data_max_result_bytes
+        self._compaction_policy_explicit = compaction_policy is not _UNSET
+        self._compaction_policy: CompactionPolicy | None = (
+            None if compaction_policy is _UNSET else compaction_policy
+        )
+        self._compaction_max_output_tokens = compaction_max_output_tokens
+        self._platform_config = platform_config
         self._assistant_name = assistant_name
         self._language = language
 
@@ -395,6 +409,15 @@ class ZhizhiCapabilityResolver:
             in allowed_file_roots
         )
 
+        platform_snapshot = (
+            await self._platform_config.get() if self._platform_config is not None else None
+        )
+        max_result_bytes = (
+            platform_snapshot.conversation_runtime.business_data_max_tool_result_bytes
+            if platform_snapshot is not None
+            else self._business_data_max_result_bytes
+        )
+
         data_tool: Tool | None = None
         if (
             self._data_sources is not None
@@ -412,7 +435,11 @@ class ZhizhiCapabilityResolver:
                 selection = None
             if selection is not None:
                 data_tool = build_business_data_tool(
-                    selection, self._data_sources, self._data_mcp_client, access
+                    selection,
+                    self._data_sources,
+                    self._data_mcp_client,
+                    access,
+                    max_result_bytes=max_result_bytes,
                 )
 
         # Generic MCP tools
@@ -511,9 +538,20 @@ class ZhizhiCapabilityResolver:
             and active_record.config.main.auto_title_enabled
         )
 
+        desired_compaction_max_output_tokens = (
+            platform_snapshot.context_compaction.full_compaction_max_output_tokens
+            if platform_snapshot is not None
+            else self._compaction_max_output_tokens
+        )
+        compaction_model = getattr(resolved_model, "compaction_model", None)
+        if compaction_model is not None:
+            rebind_tokens = getattr(compaction_model, "with_max_output_tokens", None)
+            if callable(rebind_tokens):
+                compaction_model = rebind_tokens(desired_compaction_max_output_tokens)
+
         return ResolvedTurnCapabilities(
             model=resolved_model.model,
-            compaction_model=getattr(resolved_model, "compaction_model", None),
+            compaction_model=compaction_model,
             prompt=prompt,
             workspace_backends=ReadOnlyWorkspaceBackends(
                 tenant=self._workspace_backends(shared[0]) if tenant_root_allowed else None,
@@ -537,7 +575,29 @@ class ZhizhiCapabilityResolver:
             max_iterations=(
                 definition.max_iterations if definition is not None else self._max_iterations
             ),
-            ask_timeout_seconds=self._ask_timeout_seconds,
+            ask_timeout_seconds=(
+                platform_snapshot.conversation_runtime.ask_user_timeout_seconds
+                if platform_snapshot is not None
+                else self._ask_timeout_seconds
+            ),
+            micro_compact_policy=(
+                platform_snapshot.context_compaction.to_micro_compact_policy()
+                if platform_snapshot is not None
+                else (
+                    self._compaction_policy.micro_compact
+                    if self._compaction_policy is not None
+                    else None
+                )
+            ),
+            compaction_policy=(
+                platform_snapshot.context_compaction.to_compaction_policy()
+                if platform_snapshot is not None
+                else self._compaction_policy
+            ),
+            compaction_max_output_tokens=desired_compaction_max_output_tokens,
+            compaction_policy_explicit=(
+                platform_snapshot is not None or self._compaction_policy_explicit
+            ),
         )
 
     async def supports_vision(self, scope: AgentScope) -> bool:

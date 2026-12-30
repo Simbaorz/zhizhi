@@ -98,6 +98,8 @@ def create_celery_app(
             project_name=resolved_bootstrap.project_name,
             instance_namespace=resolve_instance_namespace(resolved_bootstrap),
         ),
+        beat_scheduler="zhizhi_worker.beat_scheduler:PlatformConfigBeatScheduler",
+        beat_max_loop_interval=30,
         beat_schedule={
             "cleanup-chat-media": {
                 "task": CHAT_MEDIA_CLEANUP_TASK,

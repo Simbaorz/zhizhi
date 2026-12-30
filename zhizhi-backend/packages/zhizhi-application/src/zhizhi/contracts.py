@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 MAX_CONTENT_BYTES = 64 * 1024 - 1
 MAX_METADATA_BYTES = 16 * 1024
-MAX_ATTACHMENT_IDS = 16
+MAX_ATTACHMENT_IDS = 20
 
 
 class SlashTarget(BaseModel):

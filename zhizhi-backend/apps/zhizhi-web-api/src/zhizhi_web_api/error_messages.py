@@ -56,7 +56,7 @@ def localized_error_message(code: str, message: str, *, error_id: str = "") -> s
     return localized
 
 
-def localized_message_page(page: MessagePage) -> MessagePage:
+def localized_message_page[T: MessagePage](page: T) -> T:
     """Localize persisted Runtime errors and restore UTC awareness of stored timestamps."""
 
     return page.model_copy(

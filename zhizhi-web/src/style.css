@@ -440,6 +440,30 @@ select {
   background: #fff;
 }
 
+.assistant-message-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.run-timing-meta {
+  display: flex;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.run-timing-badge {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.run-timing-badge.has-timing-detail {
+  cursor: help;
+  text-decoration: underline dotted rgba(146, 152, 163, 0.55);
+  text-underline-offset: 3px;
+}
+
 .assistant-message-card {
   width: 100%;
   min-width: 0;

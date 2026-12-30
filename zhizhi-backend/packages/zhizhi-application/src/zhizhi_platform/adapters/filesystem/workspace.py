@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -91,11 +92,19 @@ class ZhizhiFilesystemWorkspaceBackendFactory:
         storage_root: str | Path,
         *,
         max_file_bytes: int = DEFAULT_MAX_TEXT_FILE_BYTES,
+        max_file_bytes_provider: Callable[[], int] | None = None,
         allow_special_asset_mutations: bool = False,
     ) -> None:
         self.paths = ZhizhiWorkspaceStoragePaths(storage_root)
-        self.max_file_bytes = max_file_bytes
+        self._max_file_bytes = max_file_bytes
+        self._max_file_bytes_provider = max_file_bytes_provider
         self.allow_special_asset_mutations = allow_special_asset_mutations
+
+    @property
+    def max_file_bytes(self) -> int:
+        if self._max_file_bytes_provider is not None:
+            return max(1024, int(self._max_file_bytes_provider()))
+        return self._max_file_bytes
 
     def __call__(self, scope: AccessScope) -> WorkspaceBackend:
         return LocalWorkspaceBackend(

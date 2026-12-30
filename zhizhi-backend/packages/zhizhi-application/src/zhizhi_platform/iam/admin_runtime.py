@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from gewu_core.config import BootstrapSettings
@@ -41,6 +43,7 @@ class ZhizhiAdminIamRuntime:
         login_throttle: LoginThrottleSettings,
         limits: IamLimitsSettings,
         login_throttle_backend: LoginThrottleBackend,
+        login_throttle_provider: Callable[[], Awaitable[LoginThrottleSettings]] | None = None,
     ) -> None:
         self.bootstrap = bootstrap
         self._sessions = sessions
@@ -48,6 +51,7 @@ class ZhizhiAdminIamRuntime:
         self.login_throttle_settings = login_throttle
         self.limit_settings = limits
         self._login_throttle_backend = login_throttle_backend
+        self._login_throttle_provider = login_throttle_provider
         self.identity_security: DefaultIdentitySecurity | None = None
         self.admin_user_repository: MysqlAdminUserRepository | None = None
         self.admin_role_repository: MysqlAdminRoleRepository | None = None
@@ -93,6 +97,7 @@ class ZhizhiAdminIamRuntime:
             project_name=self.bootstrap.project_name,
             instance_namespace=resolve_instance_namespace(self.bootstrap),
             namespace="admin-login",
+            settings_provider=self._login_throttle_provider,
         )
         self._started = True
 

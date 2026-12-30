@@ -749,28 +749,135 @@ export function previewAgentPrompt(
 
 // --- Global Config, Runtime Monitor & Dashboard Summary ---
 
-export interface PlatformGlobalConfig {
+export type PlatformConfigSection =
+  | "context_compaction"
+  | "conversation_runtime"
+  | "sync_scheduler"
+  | "media_workspace"
+  | "security";
+
+export type MicroCompactToolMode = "all" | "selected";
+
+export interface ContextCompactionConfig {
+  full_compaction_enabled: boolean;
+  full_compaction_wall_time_seconds: number;
+  full_compaction_summary_max_chars: number;
+  full_compaction_trigger_percent: number;
+  full_compaction_target_percent: number;
+  full_compaction_hard_limit_percent: number;
+  full_compaction_max_output_tokens: number;
+  micro_compact_keep_recent_tool_results: number;
+  micro_compact_tool_mode: MicroCompactToolMode;
+  micro_compact_tool_names: string[];
+  micro_compact_excluded_tool_names: string[];
+}
+
+export interface ConversationRuntimeConfig {
+  sse_heartbeat_interval_seconds: number;
+  ask_user_timeout_seconds: number;
+  run_lease_ttl_seconds: number;
+  pending_ask_cleanup_interval_seconds: number;
+  state_cache_ttl_seconds: number;
+  snapshot_refresh_interval_seconds: number;
+  business_data_max_tool_result_bytes: number;
+}
+
+export interface SyncSchedulerConfig {
   mcp_scan_interval_seconds: number;
   mcp_max_concurrency: number;
-  agent_snapshot_refresh_interval_seconds: number;
+  mcp_validate_output_schema: boolean;
+  scene_git_dispatch_interval_seconds: number;
+  scene_git_command_timeout_seconds: number;
+}
+
+export interface MediaWorkspaceConfig {
+  max_image_bytes: number;
+  max_images_per_message: number;
+  pending_attachment_ttl_hours: number;
+  media_cleanup_interval_seconds: number;
+  workspace_max_file_bytes: number;
+  workspace_max_skill_package_bytes: number;
+  workspace_max_scene_package_bytes: number;
+  workspace_max_listing_entries: number;
+}
+
+export interface SecurityConfig {
+  login_throttle_enabled: boolean;
+  login_throttle_max_failures: number;
+  login_throttle_window_seconds: number;
+  login_throttle_lockout_seconds: number;
+}
+
+export interface SectionConfigMap {
+  context_compaction: ContextCompactionConfig;
+  conversation_runtime: ConversationRuntimeConfig;
+  sync_scheduler: SyncSchedulerConfig;
+  media_workspace: MediaWorkspaceConfig;
+  security: SecurityConfig;
+}
+
+export interface PlatformConfigSectionState<
+  K extends PlatformConfigSection = PlatformConfigSection,
+> {
+  section: K;
+  config: SectionConfigMap[K];
   version: number;
   update_time: string | null;
 }
 
-export function getPlatformGlobalConfig(): Promise<PlatformGlobalConfig> {
-  return fetchJson<PlatformGlobalConfig>("/api/admin/global-config");
+export type GlobalConfigSections = {
+  [K in PlatformConfigSection]: PlatformConfigSectionState<K>;
+};
+
+export interface MicroCompactBuiltinToolItem {
+  name: string;
+  recommended_excluded: boolean;
 }
 
-export function savePlatformGlobalConfig(payload: {
-  mcp_scan_interval_seconds: number;
-  mcp_max_concurrency: number;
-  agent_snapshot_refresh_interval_seconds: number;
-  version: number;
-}): Promise<PlatformGlobalConfig> {
-  return fetchJson<PlatformGlobalConfig>("/api/admin/global-config", {
-    method: "PUT",
-    body: payload,
-  });
+export interface MicroCompactBuiltinToolGroup {
+  key: string;
+  label: string;
+  tools: MicroCompactBuiltinToolItem[];
+}
+
+export interface MicroCompactMcpToolItem {
+  id: string;
+  model_name: string;
+  display_name: string;
+  remote_name: string;
+}
+
+export interface MicroCompactMcpServerGroup {
+  server_id: string;
+  server_name: string;
+  tools: MicroCompactMcpToolItem[];
+}
+
+export interface MicroCompactToolCatalog {
+  default_excluded_tool_names: string[];
+  builtin_groups: MicroCompactBuiltinToolGroup[];
+  mcp_servers: MicroCompactMcpServerGroup[];
+}
+
+export function getPlatformGlobalConfig(): Promise<GlobalConfigSections> {
+  return fetchJson<GlobalConfigSections>("/api/admin/global-config");
+}
+
+export function getMicroCompactTools(): Promise<MicroCompactToolCatalog> {
+  return fetchJson<MicroCompactToolCatalog>("/api/admin/global-config/micro-compact-tools");
+}
+
+export function savePlatformGlobalConfigSection<K extends PlatformConfigSection>(
+  section: K,
+  payload: { config: SectionConfigMap[K]; version: number },
+): Promise<PlatformConfigSectionState<K>> {
+  return fetchJson<PlatformConfigSectionState<K>>(
+    `/api/admin/global-config/${encodeURIComponent(section)}`,
+    {
+      method: "PUT",
+      body: payload,
+    },
+  );
 }
 
 export {

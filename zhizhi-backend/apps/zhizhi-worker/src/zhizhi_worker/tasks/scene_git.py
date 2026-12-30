@@ -32,6 +32,9 @@ async def _sync_scene_git_job(job_id: str) -> None:
     service = runtime.scene_git_sync_service
     if service is None:
         raise RuntimeError("Scene Git worker service is not configured.")
+    provider = getattr(runtime, "platform_config_provider", None)
+    if provider is not None:
+        await provider.get()
     await service.execute(job_id)
 
 
@@ -41,12 +44,24 @@ async def _dispatch_due_scene_git_syncs_job() -> list[str]:
     from zhizhi_platform.workspace.adapters.mysql.background_jobs import (
         MysqlBackgroundJobRepository,
     )
-    from zhizhi_worker.runtime import _recover_stale_scene_git_jobs
+    from zhizhi_worker.runtime import (
+        _recover_stale_scene_git_jobs,
+        update_worker_scheduled_intervals,
+    )
 
     runtime = await get_worker_runtime()
     service = runtime.scene_git_sync_service
     if service is None:
         raise RuntimeError("Scene Git worker service is not configured.")
+    provider = getattr(runtime, "platform_config_provider", None)
+    if provider is not None:
+        config = await provider.get()
+        update_worker_scheduled_intervals(
+            cleanup_interval_seconds=config.media_workspace.media_cleanup_interval_seconds,
+            scene_git_dispatch_interval_seconds=(
+                config.sync_scheduler.scene_git_dispatch_interval_seconds
+            ),
+        )
     time_limit_seconds = getattr(
         getattr(getattr(runtime, "settings", None), "celery", None),
         "scene_git_time_limit_seconds",

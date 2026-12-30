@@ -18,15 +18,21 @@ import type {
   AgentSession,
   ChatAttachment,
   ChatMessage,
+  RunTimingView,
   SlashTarget,
   TurnFeedbackRecord,
 } from "@/types";
+import { formatRunTimingSummary, formatRunTimingTooltip } from "@/utils/messages";
 
 const props = defineProps<{
   message: ChatMessage;
   session: AgentSession;
   feedback?: TurnFeedbackRecord | null;
+  runTiming?: RunTimingView;
 }>();
+
+const runTimingLabel = computed(() => formatRunTimingSummary(props.runTiming));
+const runTimingTooltip = computed(() => formatRunTimingTooltip(props.runTiming));
 
 const emit = defineEmits<{
   feedbackUp: [runId: string];
@@ -35,6 +41,9 @@ const emit = defineEmits<{
 
 const expanded = ref(false);
 const subagentMessages = ref<ChatMessage[] | null>(null);
+const subagentTiming = ref<RunTimingView | null>(null);
+const subagentTimingLabel = computed(() => formatRunTimingSummary(subagentTiming.value));
+const subagentTimingTooltip = computed(() => formatRunTimingTooltip(subagentTiming.value));
 const subagentError = ref("");
 const loadingSubagent = ref(false);
 let subagentReqSeq = 0;
@@ -87,6 +96,7 @@ watch(
   () => {
     subagentReqSeq += 1;
     subagentMessages.value = null;
+    subagentTiming.value = null;
     subagentError.value = "";
     loadingSubagent.value = false;
   },
@@ -109,6 +119,18 @@ async function loadSubagentTrace(): Promise<void> {
       return;
     }
     subagentMessages.value = page.messages;
+    const subState = page.run_state || "completed";
+    const subTerminal =
+      subState !== "running" && subState !== "pending" && subState !== "waiting_input";
+    subagentTiming.value =
+      subTerminal && typeof page.duration_ms === "number"
+        ? {
+            status: subState,
+            duration_ms: page.duration_ms,
+            approximate: page.approximate === true,
+            timing: page.timing ?? null,
+          }
+        : null;
   } catch (error) {
     if (
       reqId !== subagentReqSeq
@@ -293,20 +315,35 @@ function numberValue(value: unknown): number {
 
     <el-card v-else-if="isAssistant" class="assistant-message-card" shadow="never">
       <MarkdownPreview :model-value="message.content" />
-      <div v-if="showFeedbackBar" class="assistant-feedback-bar">
-        <template v-if="feedback">
-          <span class="feedback-submitted">
-            {{ feedback.rating === "up" ? "已点赞" : "已反馈改进建议" }}
+      <div v-if="showFeedbackBar || runTimingLabel" class="assistant-feedback-bar">
+        <template v-if="showFeedbackBar">
+          <template v-if="feedback">
+            <span class="feedback-submitted">
+              {{ feedback.rating === "up" ? "已点赞" : "已反馈改进建议" }}
+            </span>
+          </template>
+          <template v-else>
+            <button type="button" class="feedback-btn" title="回答有帮助" @click="emit('feedbackUp', message.run_id)">
+              👍 有帮助
+            </button>
+            <button type="button" class="feedback-btn" title="反馈问题" @click="emit('feedbackDown', message.run_id)">
+              👎 需改进
+            </button>
+          </template>
+        </template>
+        <el-tooltip
+          v-if="runTimingLabel"
+          :content="runTimingTooltip"
+          :disabled="!runTimingTooltip"
+          placement="top"
+        >
+          <span
+            class="run-timing-badge"
+            :class="{ 'has-timing-detail': Boolean(runTimingTooltip) }"
+          >
+            {{ runTimingLabel }}
           </span>
-        </template>
-        <template v-else>
-          <button type="button" class="feedback-btn" title="回答有帮助" @click="emit('feedbackUp', message.run_id)">
-            👍 有帮助
-          </button>
-          <button type="button" class="feedback-btn" title="反馈问题" @click="emit('feedbackDown', message.run_id)">
-            👎 需改进
-          </button>
-        </template>
+        </el-tooltip>
       </div>
     </el-card>
 
@@ -342,6 +379,20 @@ function numberValue(value: unknown): number {
           </el-button>
           <span v-if="subagentError" class="subagent-trace-error">{{ subagentError }}</span>
           <div v-else-if="subagentMessages" class="subagent-trace-list">
+            <div v-if="subagentTimingLabel" class="subagent-trace-timing">
+              <el-tooltip
+                :content="subagentTimingTooltip"
+                :disabled="!subagentTimingTooltip"
+                placement="top"
+              >
+                <span
+                  class="run-timing-badge"
+                  :class="{ 'has-timing-detail': Boolean(subagentTimingTooltip) }"
+                >
+                  子智能体{{ subagentTimingLabel }}
+                </span>
+              </el-tooltip>
+            </div>
             <div v-for="sub in subagentMessages" :key="sub.message_id" class="subagent-trace-item">
               <strong>[{{ sub.kind }}]</strong>
               <span>{{ sub.content || textValue(sub.payload.tool_name) || "—" }}</span>
@@ -358,16 +409,34 @@ function numberValue(value: unknown): number {
       <span v-if="!askHistory.length">智能体正在询问 {{ askQuestions.length || 1 }} 个问题</span>
     </el-card>
 
-    <el-card v-else class="system-message-card" :class="{ danger: isError }" shadow="never">
-      <el-icon><Warning v-if="isError" /><QuestionFilled v-else /></el-icon>
-      <span>{{ message.content || "系统消息" }}</span>
-    </el-card>
+    <div v-else class="assistant-message-column">
+      <el-card class="system-message-card" :class="{ danger: isError }" shadow="never">
+        <el-icon><Warning v-if="isError" /><QuestionFilled v-else /></el-icon>
+        <span>{{ message.content || "系统消息" }}</span>
+      </el-card>
+      <div v-if="runTimingLabel" class="run-timing-meta">
+        <el-tooltip
+          :content="runTimingTooltip"
+          :disabled="!runTimingTooltip"
+          placement="top"
+        >
+          <span
+            class="run-timing-badge"
+            :class="{ 'has-timing-detail': Boolean(runTimingTooltip) }"
+          >
+            {{ runTimingLabel }}
+          </span>
+        </el-tooltip>
+      </div>
+    </div>
   </article>
 </template>
 
 <style scoped>
 .business-result { max-height: 280px; overflow: auto; }.business-result table { border-collapse: collapse; min-width: 100%; font-size: 12px; }.business-result th,.business-result td { padding: 8px 12px; text-align: left; border: 1px solid var(--border-weak); white-space: nowrap; }.business-result th { background: #f4f8f8; }.business-result small { color: var(--text-secondary); }.ask-message-card section { padding: 8px 0; border-top: 1px solid var(--border-weak); }.ask-message-card section p { font-size: 13px; }.ask-message-card section span { color: var(--text-secondary); font-size: 12px; }
-.assistant-feedback-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-weak); }
+.assistant-feedback-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-weak); }
+.assistant-feedback-bar .run-timing-badge { margin-left: auto; }
+.subagent-trace-timing { margin-bottom: 4px; }
 .feedback-btn { border: 1px solid var(--border-weak); background: transparent; border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--text-secondary); cursor: pointer; }
 .feedback-btn:hover { border-color: var(--accent, #5b5bd6); color: var(--accent, #5b5bd6); }
 .feedback-submitted { font-size: 12px; color: var(--text-secondary); }

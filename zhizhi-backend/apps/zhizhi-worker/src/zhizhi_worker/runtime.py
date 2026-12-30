@@ -51,6 +51,14 @@ from zhizhi_platform.git import (
 )
 from zhizhi_platform.git.adapters.mysql import MysqlAdminGitRepository
 from zhizhi_platform.iam.adapters.mysql import MysqlAdminOrgReadRepository
+from zhizhi_platform.platform_config import (
+    MediaWorkspaceConfig,
+    PlatformConfigProvider,
+    PlatformConfigRepository,
+    PlatformConfigSnapshot,
+    SyncSchedulerConfig,
+    clamp_platform_int,
+)
 from zhizhi_platform.runtime_monitor import (
     HEARTBEAT_INTERVAL_SECONDS,
     RuntimeInstanceMetrics,
@@ -95,6 +103,8 @@ class ZhizhiWorkerRuntime(BaseModel):
     media_store: SkipValidation[ZhizhiChatMediaStore]
     runtime_store: SkipValidation[SqlAlchemyRuntimeStore]
     attachment_cleanup: SkipValidation[AttachmentCleanupService]
+    platform_config: SkipValidation[PlatformConfigRepository | None] = None
+    platform_config_provider: SkipValidation[PlatformConfigProvider | None] = None
     scene_git_sync_service: SkipValidation[SceneGitWorkerService | None] = None
     lag_monitor: SkipValidation[EventLoopLagMonitor | None] = None
     monitor_reporter: SkipValidation[RuntimeMonitorReporter | None] = None
@@ -163,6 +173,26 @@ class WorkerMetricsTracker:
                 "zhizhi.scene_git.dispatch_due_syncs",
                 scene_git_dispatch_interval_seconds,
             )
+
+    def update_intervals(
+        self,
+        *,
+        cleanup_interval_seconds: float | None = None,
+        scene_git_dispatch_interval_seconds: float | None = None,
+    ) -> None:
+        with self._lock:
+            if cleanup_interval_seconds is not None:
+                self._ensure_job(
+                    "cleanup-chat-media",
+                    "zhizhi.chat_media.cleanup",
+                    cleanup_interval_seconds,
+                )
+            if scene_git_dispatch_interval_seconds is not None:
+                self._ensure_job(
+                    "dispatch-due-scene-git-syncs",
+                    "zhizhi.scene_git.dispatch_due_syncs",
+                    scene_git_dispatch_interval_seconds,
+                )
 
     def _ensure_job(
         self, job_id: str, task_name: str, interval_seconds: float | None
@@ -266,6 +296,17 @@ def record_worker_task_finished(
     _worker_metrics.record_task_finished(task_id, task_name, state=state)
 
 
+def update_worker_scheduled_intervals(
+    *,
+    cleanup_interval_seconds: float | None = None,
+    scene_git_dispatch_interval_seconds: float | None = None,
+) -> None:
+    _worker_metrics.update_intervals(
+        cleanup_interval_seconds=cleanup_interval_seconds,
+        scene_git_dispatch_interval_seconds=scene_git_dispatch_interval_seconds,
+    )
+
+
 def get_worker_metrics_tracker() -> WorkerMetricsTracker:
     return _worker_metrics
 
@@ -279,6 +320,12 @@ def prepare_worker_settings(
     global _prepared_bootstrap, _prepared_settings
     _prepared_bootstrap = bootstrap
     _prepared_settings = settings
+
+
+def get_prepared_worker_settings() -> tuple[BootstrapSettings | None, ZhizhiWorkerSettings | None]:
+    """Return the parent-resolved settings snapshot, if already prepared."""
+
+    return _prepared_bootstrap, _prepared_settings
 
 
 async def _recover_stale_scene_git_jobs(
@@ -430,6 +477,79 @@ async def _build_worker_runtime(
             auto_create=should_auto_create_schema(bootstrap),
         )
         sessions = async_sessionmaker(engine, expire_on_commit=False)
+        platform_config_repository = PlatformConfigRepository(sessions)
+        initial_platform_config = PlatformConfigSnapshot(
+            sync_scheduler=SyncSchedulerConfig(
+                scene_git_dispatch_interval_seconds=clamp_platform_int(
+                    settings.celery.scene_git_dispatch_interval_seconds,
+                    minimum=10,
+                    maximum=3600,
+                    default=60,
+                ),
+                scene_git_command_timeout_seconds=clamp_platform_int(
+                    settings.scene_git.command_timeout_seconds,
+                    minimum=10,
+                    maximum=1800,
+                    default=120,
+                ),
+            ),
+            media_workspace=MediaWorkspaceConfig(
+                max_image_bytes=clamp_platform_int(
+                    settings.media.max_image_bytes,
+                    minimum=1024,
+                    maximum=50 * 1024 * 1024,
+                    default=5 * 1024 * 1024,
+                ),
+                max_images_per_message=clamp_platform_int(
+                    settings.media.max_images_per_message,
+                    minimum=1,
+                    maximum=20,
+                    default=4,
+                ),
+                pending_attachment_ttl_hours=clamp_platform_int(
+                    settings.media.pending_attachment_ttl_hours,
+                    minimum=1,
+                    maximum=720,
+                    default=24,
+                ),
+                media_cleanup_interval_seconds=clamp_platform_int(
+                    settings.media.cleanup_interval_seconds,
+                    minimum=60,
+                    maximum=24 * 60 * 60,
+                    default=3600,
+                ),
+                workspace_max_file_bytes=clamp_platform_int(
+                    settings.workspace.max_file_bytes,
+                    minimum=1024,
+                    maximum=100 * 1024 * 1024,
+                    default=5 * 1024 * 1024,
+                ),
+                workspace_max_skill_package_bytes=clamp_platform_int(
+                    settings.workspace.max_skill_package_bytes,
+                    minimum=1024 * 1024,
+                    maximum=500 * 1024 * 1024,
+                    default=50 * 1024 * 1024,
+                ),
+                workspace_max_scene_package_bytes=clamp_platform_int(
+                    settings.workspace.max_scene_package_bytes,
+                    minimum=1024 * 1024,
+                    maximum=2 * 1024 * 1024 * 1024,
+                    default=500 * 1024 * 1024,
+                ),
+                workspace_max_listing_entries=clamp_platform_int(
+                    settings.workspace.max_listing_entries,
+                    minimum=10,
+                    maximum=20000,
+                    default=1000,
+                ),
+            ),
+        )
+        platform_config_provider = PlatformConfigProvider(
+            lambda: platform_config_repository.load(fallback=initial_platform_config),
+            initial=initial_platform_config,
+            cache_ttl_seconds=settings.runtime.platform_config_cache_ttl_seconds,
+        )
+        initial_effective_config = await platform_config_provider.get(force_refresh=True)
         background_job_repository = MysqlBackgroundJobRepository(sessions)
         await _recover_stale_scene_git_jobs(
             background_job_repository,
@@ -446,6 +566,9 @@ async def _build_worker_runtime(
                 git_client=RestrictedGitRepositoryClient(
                     settings.scene_git.command_timeout_seconds,
                     settings.scene_git.max_clone_overhead_bytes,
+                    command_timeout_seconds_provider=lambda: (
+                        platform_config_provider.cached().sync_scheduler.scene_git_command_timeout_seconds
+                    ),
                 ),
                 credential_cipher=ConfiguredGitCredentialCipher(settings.storage_encryption.key),
                 org_repository=MysqlAdminOrgReadRepository(sessions),
@@ -455,6 +578,7 @@ async def _build_worker_runtime(
                     max_skill_package_bytes=settings.workspace.max_skill_package_bytes,
                     max_scene_package_bytes=settings.workspace.max_scene_package_bytes,
                     max_listing_entries=settings.workspace.max_listing_entries,
+                    limits_provider=lambda: platform_config_provider.cached().media_workspace,
                 ),
                 asset_repository=shared_scene_repository,
                 scene_git_repository=MysqlWorkspaceSceneGitRepository(
@@ -478,9 +602,11 @@ async def _build_worker_runtime(
         # so multi-process aggregation sums to worker_concurrency rather than N^2.
         _worker_metrics.configure(
             consumer_instances=1,
-            cleanup_interval_seconds=settings.media.cleanup_interval_seconds,
+            cleanup_interval_seconds=(
+                initial_effective_config.media_workspace.media_cleanup_interval_seconds
+            ),
             scene_git_dispatch_interval_seconds=(
-                settings.celery.scene_git_dispatch_interval_seconds
+                initial_effective_config.sync_scheduler.scene_git_dispatch_interval_seconds
             ),
         )
         lag_monitor = EventLoopLagMonitor()
@@ -521,6 +647,8 @@ async def _build_worker_runtime(
                 object_store=media_store,
                 pending_ttl_hours=settings.media.pending_attachment_ttl_hours,
             ),
+            platform_config=platform_config_repository,
+            platform_config_provider=platform_config_provider,
             scene_git_sync_service=scene_git_sync_service,
             lag_monitor=lag_monitor,
             monitor_reporter=monitor_reporter,

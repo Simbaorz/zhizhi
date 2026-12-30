@@ -11,12 +11,17 @@ import { useChat } from "@/composables/useChat";
 import { changePassword, createConversation, currentAccount, getConversation, listConversations, listScopes, login, logout, updateConversation, setUnauthorizedHandler } from "@/api/client";
 import type { PortalAccount, PortalConversation, PortalScope } from "@/api/client";
 import type { AgentSession, SlashTarget } from "@/types";
-import { buildDisplayMessages } from "@/utils/messages";
+import {
+  buildDisplayMessages,
+  formatRunTimingSummary,
+  formatRunTimingTooltip,
+  timingOwnerMessageIds,
+} from "@/utils/messages";
 
 const chat = useChat();
 const {
   session, messages, targets, availableAgents, activeAgent, selectedAgentKey, boundAgentKey,
-  feedbackOptions, feedbackByRun, lastAutoTitle,
+  feedbackOptions, feedbackByRun, runTimings, lastAutoTitle, pendingTitleRefresh,
   capabilities, imageSupportStatus, pendingAsk, runState,
   loading, loadingOlder, streaming, errorMessage, hasMoreMessages,
 } = chat;
@@ -48,6 +53,31 @@ const confirmPassword = ref("");
 const canSubmitLogin = computed(() => Boolean(username.value.trim()) && Boolean(password.value) && !loginLoading.value);
 const messageList = ref<HTMLElement | null>(null);
 const displayMessages = computed(() => buildDisplayMessages(messages.value));
+const timingOwnerIds = computed(() => timingOwnerMessageIds(displayMessages.value, runTimings.value));
+const cancelledRunTiming = computed(() => {
+  if (runState.value !== "cancelled") return undefined;
+  let turnStart = 0;
+  for (const [index, message] of messages.value.entries()) {
+    if (message.kind === "input" && message.payload.llm_ignore !== true) {
+      turnStart = index;
+    }
+  }
+  const latestRunId = messages.value
+    .slice(turnStart)
+    .reverse()
+    .find((message) => Boolean(message.run_id))?.run_id;
+  if (!latestRunId) return undefined;
+  const timing = runTimings.value[latestRunId];
+  if (!timing || timing.status !== "cancelled" || typeof timing.duration_ms !== "number") {
+    return undefined;
+  }
+  const alreadyRendered = displayMessages.value.some(
+    (message) => message.run_id === latestRunId && timingOwnerIds.value.has(message.message_id),
+  );
+  return alreadyRendered ? undefined : timing;
+});
+const cancelledRunTimingLabel = computed(() => formatRunTimingSummary(cancelledRunTiming.value));
+const cancelledRunTimingTooltip = computed(() => formatRunTimingTooltip(cancelledRunTiming.value));
 const conversationRunning = computed(() => streaming.value || ["pending", "running"].includes(runState.value ?? ""));
 const activeScope = computed(() => scopes.value.find((item) => item.id === selectedConversation.value?.scope_id));
 const scopeLabel = computed(() => activeScope.value
@@ -65,10 +95,55 @@ onMounted(async () => {
     restoring.value = false;
   }
 });
-onBeforeUnmount(() => setUnauthorizedHandler(null));
+const titleCatchupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearTitleCatchupTimers(): void {
+  for (const timer of titleCatchupTimers.values()) clearTimeout(timer);
+  titleCatchupTimers.clear();
+}
+
+function scheduleTitleCatchup(conversationId: string, attempt = 0): void {
+  if (!conversationId || manuallyRenamedIds.has(conversationId) || attempt >= 2) return;
+  const existing = titleCatchupTimers.get(conversationId);
+  if (existing !== undefined) clearTimeout(existing);
+  const delayMs = attempt === 0 ? 2500 : 4000;
+  const timer = setTimeout(async () => {
+    titleCatchupTimers.delete(conversationId);
+    if (!account.value || manuallyRenamedIds.has(conversationId)) return;
+    try {
+      const before =
+        conversations.value.find((item) => item.id === conversationId)?.title
+        ?? (selectedConversation.value?.id === conversationId ? selectedConversation.value.title : "");
+      const refreshed = await getConversation(conversationId, { syncTitle: true });
+      if (!account.value || manuallyRenamedIds.has(conversationId)) return;
+      if (refreshed.title && refreshed.title !== before) {
+        conversations.value = conversations.value.map((item) =>
+          item.id === conversationId ? { ...item, title: refreshed.title } : item,
+        );
+        if (selectedConversation.value?.id === conversationId) {
+          selectedConversation.value = { ...selectedConversation.value, title: refreshed.title };
+        }
+        return;
+      }
+      scheduleTitleCatchup(conversationId, attempt + 1);
+    } catch {
+      // Best-effort delayed title catch-up.
+    }
+  }, delayMs);
+  titleCatchupTimers.set(conversationId, timer);
+}
+
+onBeforeUnmount(() => {
+  clearTitleCatchupTimers();
+  setUnauthorizedHandler(null);
+});
 watch(() => [messages.value.length, streaming.value, pendingAsk.value?.askId], () => scrollToBottom());
 const pendingTitleSyncs = new Map<string, Promise<void>>();
 const manuallyRenamedIds = new Set<string>();
+watch(pendingTitleRefresh, (pending) => {
+  if (!pending) return;
+  scheduleTitleCatchup(pending.conversationId, 0);
+});
 watch(lastAutoTitle, (updated) => {
   if (!updated) return;
   if (manuallyRenamedIds.has(updated.conversationId)) return;
@@ -210,6 +285,7 @@ function clearWorkspace(): void {
   selectedConversation.value = null;
   pendingTitleSyncs.clear();
   manuallyRenamedIds.clear();
+  clearTitleCatchupTimers();
   window.localStorage.removeItem("zhizhi-web-last-conversation");
   chat.reset();
 }
@@ -312,7 +388,7 @@ async function openConversation(conversation: PortalConversation): Promise<void>
 }
 
 async function startConversation(): Promise<void> {
-  if (!selectedScopeId.value || streaming.value) return;
+  if (!selectedScopeId.value || streaming.value || loading.value) return;
   try {
     const conversation = await createConversation(selectedScopeId.value);
     if (conversationView.value === "archived") {
@@ -474,7 +550,7 @@ function scrollToBottom(): void {
             <el-option v-for="scope in scopes" :key="scope.id" :value="scope.id"
               :label="`${scope.tenant_name} · ${scope.organization_path.join(' / ') || '租户范围'}`" />
           </el-select>
-          <el-button type="primary" :icon="Plus" :disabled="!selectedScopeId || streaming" @click="startConversation">新建对话</el-button>
+          <el-button type="primary" :icon="Plus" :disabled="!selectedScopeId || streaming || loading" @click="startConversation">新建对话</el-button>
         </div>
         <div class="portal-list-title">
           <el-segmented v-model="conversationView" :options="conversationViews" @change="switchConversationView" />
@@ -564,7 +640,7 @@ function scrollToBottom(): void {
               <div v-else-if="!session" class="chat-empty-state">
                 <el-icon class="chat-empty-icon"><ChatDotRound /></el-icon>
                 <h2>开始新的对话</h2><p>{{ scopes.length ? '新建对话，或从左侧打开历史会话。' : '当前账号没有可用组织范围。' }}</p>
-                <el-button type="primary" :disabled="!selectedScopeId" @click="startConversation">新建对话</el-button>
+                <el-button type="primary" :disabled="!selectedScopeId || loading" @click="startConversation">新建对话</el-button>
               </div>
               <div v-else-if="!displayMessages.length && !conversationRunning" class="chat-empty-state">
                 <el-icon class="chat-empty-icon"><ChatDotRound /></el-icon>
@@ -581,6 +657,7 @@ function scrollToBottom(): void {
                   :message="message"
                   :session="session"
                   :feedback="message.run_id ? feedbackByRun[message.run_id] ?? null : null"
+                  :run-timing="timingOwnerIds.has(message.message_id) && message.run_id ? runTimings[message.run_id] : undefined"
                   @feedback-up="handleFeedbackUp"
                   @feedback-down="openFeedbackDown"
                 />
@@ -588,9 +665,29 @@ function scrollToBottom(): void {
                   <el-avatar class="message-avatar" :size="34" shape="square"><el-icon :size="18"><Service /></el-icon></el-avatar>
                   <el-card class="assistant-running-card" shadow="never"><span>正在处理</span><span class="assistant-running-dots" aria-hidden="true"><i /><i /><i /></span></el-card>
                 </article>
-                <article v-else-if="runState === 'cancelled'" class="message-row message-row-running">
+                <article
+                  v-else-if="runState === 'cancelled'"
+                  class="message-row"
+                  :class="{ 'message-row-running': !cancelledRunTimingLabel }"
+                >
                   <el-avatar class="message-avatar message-avatar-warning" :size="34" shape="square"><el-icon><CircleCloseFilled /></el-icon></el-avatar>
-                  <el-card class="system-message-card warning" shadow="never">用户已经主动打断</el-card>
+                  <div class="assistant-message-column">
+                    <el-card class="system-message-card warning" shadow="never">用户已经主动打断</el-card>
+                    <div v-if="cancelledRunTimingLabel" class="run-timing-meta">
+                      <el-tooltip
+                        :content="cancelledRunTimingTooltip"
+                        :disabled="!cancelledRunTimingTooltip"
+                        placement="top"
+                      >
+                        <span
+                          class="run-timing-badge"
+                          :class="{ 'has-timing-detail': Boolean(cancelledRunTimingTooltip) }"
+                        >
+                          {{ cancelledRunTimingLabel }}
+                        </span>
+                      </el-tooltip>
+                    </div>
+                  </div>
                 </article>
               </template>
             </section>

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
@@ -220,21 +221,29 @@ class LoginThrottle:
         project_name: str,
         instance_namespace: str,
         namespace: str,
+        settings_provider: Callable[[], Awaitable[LoginThrottleSettings]] | None = None,
     ) -> None:
         self._backend = backend
         self._settings = settings
+        self._settings_provider = settings_provider
         self._prefix = (
             f"{project_name.strip() or 'zhizhi'}:" f"{instance_namespace.strip() or 'default'}:auth"
         )
         self._namespace = namespace
 
+    async def _current_settings(self) -> LoginThrottleSettings:
+        if self._settings_provider is not None:
+            return await self._settings_provider()
+        return self._settings
+
     async def check(self, client_ip: str, username: str) -> LoginThrottleDecision:
-        if not self._settings.enabled:
+        current = await self._current_settings()
+        if not current.enabled:
             return LoginThrottleDecision()
         retry_after = await self._backend.retry_after(
             self._keys(client_ip, username),
-            max_failures=self._settings.max_failures,
-            lockout_seconds=self._settings.lockout_seconds,
+            max_failures=current.max_failures,
+            lockout_seconds=current.lockout_seconds,
         )
         return LoginThrottleDecision(
             blocked=retry_after > 0,
@@ -242,12 +251,13 @@ class LoginThrottle:
         )
 
     async def check_key(self, dimension: str, value: str) -> LoginThrottleDecision:
-        if not self._settings.enabled:
+        current = await self._current_settings()
+        if not current.enabled:
             return LoginThrottleDecision()
         retry_after = await self._backend.retry_after(
             (self._key(dimension, value),),
-            max_failures=self._settings.max_failures,
-            lockout_seconds=self._settings.lockout_seconds,
+            max_failures=current.max_failures,
+            lockout_seconds=current.lockout_seconds,
         )
         return LoginThrottleDecision(
             blocked=retry_after > 0,
@@ -255,32 +265,36 @@ class LoginThrottle:
         )
 
     async def register_failure(self, client_ip: str, username: str) -> None:
-        if not self._settings.enabled:
+        current = await self._current_settings()
+        if not current.enabled:
             return
         await self._backend.register_failure(
             self._keys(client_ip, username),
-            max_failures=self._settings.max_failures,
-            window_seconds=self._settings.window_seconds,
-            lockout_seconds=self._settings.lockout_seconds,
+            max_failures=current.max_failures,
+            window_seconds=current.window_seconds,
+            lockout_seconds=current.lockout_seconds,
         )
 
     async def register_key_failure(self, dimension: str, value: str) -> None:
-        if not self._settings.enabled:
+        current = await self._current_settings()
+        if not current.enabled:
             return
         await self._backend.register_failure(
             (self._key(dimension, value),),
-            max_failures=self._settings.max_failures,
-            window_seconds=self._settings.window_seconds,
-            lockout_seconds=self._settings.lockout_seconds,
+            max_failures=current.max_failures,
+            window_seconds=current.window_seconds,
+            lockout_seconds=current.lockout_seconds,
         )
 
     async def register_success(self, username: str) -> None:
-        if not self._settings.enabled:
+        current = await self._current_settings()
+        if not current.enabled:
             return
         await self._backend.clear(self._key("username", canonical_stable_code(username)))
 
     async def clear_key(self, dimension: str, value: str) -> None:
-        if not self._settings.enabled:
+        current = await self._current_settings()
+        if not current.enabled:
             return
         await self._backend.clear(self._key(dimension, value))
 

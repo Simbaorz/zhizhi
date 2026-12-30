@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol
 from uuid import uuid4
 
 from gewu_core.errors import ApplicationError, ApplicationErrorKind
@@ -36,6 +37,17 @@ from zhizhi_platform.workspace.storage_paths import (
 )
 
 
+class _WorkspaceLimitsLike(Protocol):
+    @property
+    def workspace_max_file_bytes(self) -> int: ...
+    @property
+    def workspace_max_skill_package_bytes(self) -> int: ...
+    @property
+    def workspace_max_scene_package_bytes(self) -> int: ...
+    @property
+    def workspace_max_listing_entries(self) -> int: ...
+
+
 class FilesystemManagedWorkspaceRepository:
     """Shared-workspace persistence addressed by 致知 administrative scope."""
 
@@ -46,16 +58,67 @@ class FilesystemManagedWorkspaceRepository:
         max_skill_package_bytes: int = 50 * 1024 * 1024,
         max_scene_package_bytes: int = 500 * 1024 * 1024,
         max_listing_entries: int = 1000,
+        *,
+        limits_provider: Callable[[], _WorkspaceLimitsLike] | None = None,
     ) -> None:
         self._paths = ZhizhiWorkspaceStoragePaths(storage_root)
         self.storage_root = self._paths.storage_root
-        self.max_file_bytes = max_file_bytes
-        self.max_skill_package_bytes = max_skill_package_bytes
-        self.max_scene_package_bytes = max_scene_package_bytes
-        self.max_listing_entries = max_listing_entries
+        self._max_file_bytes = max_file_bytes
+        self._max_skill_package_bytes = max_skill_package_bytes
+        self._max_scene_package_bytes = max_scene_package_bytes
+        self._max_listing_entries = max_listing_entries
+        self._limits_provider = limits_provider
         self._mutation_lock_root = self.storage_root / ".mutation-locks"
         self._mutation_lock_root.mkdir(parents=True, exist_ok=True)
         self._mutation_locks = TaskReentrantFileLock("managed_workspace")
+
+    @property
+    def max_file_bytes(self) -> int:
+        return (
+            self._limits_provider().workspace_max_file_bytes
+            if self._limits_provider is not None
+            else self._max_file_bytes
+        )
+
+    @max_file_bytes.setter
+    def max_file_bytes(self, value: int) -> None:
+        self._max_file_bytes = value
+
+    @property
+    def max_skill_package_bytes(self) -> int:
+        return (
+            self._limits_provider().workspace_max_skill_package_bytes
+            if self._limits_provider is not None
+            else self._max_skill_package_bytes
+        )
+
+    @max_skill_package_bytes.setter
+    def max_skill_package_bytes(self, value: int) -> None:
+        self._max_skill_package_bytes = value
+
+    @property
+    def max_scene_package_bytes(self) -> int:
+        return (
+            self._limits_provider().workspace_max_scene_package_bytes
+            if self._limits_provider is not None
+            else self._max_scene_package_bytes
+        )
+
+    @max_scene_package_bytes.setter
+    def max_scene_package_bytes(self, value: int) -> None:
+        self._max_scene_package_bytes = value
+
+    @property
+    def max_listing_entries(self) -> int:
+        return (
+            self._limits_provider().workspace_max_listing_entries
+            if self._limits_provider is not None
+            else self._max_listing_entries
+        )
+
+    @max_listing_entries.setter
+    def max_listing_entries(self, value: int) -> None:
+        self._max_listing_entries = value
 
     async def list_entries(
         self,

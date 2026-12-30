@@ -62,9 +62,10 @@ class ZhizhiCelerySettings(SettingsModel):
 
 
 class ZhizhiWorkerRuntimeSettings(SettingsModel):
-    """Worker-owned temporary filesystem settings."""
+    """Worker-owned temporary filesystem and global-config cache settings."""
 
     temp_dir: str = "temp"
+    platform_config_cache_ttl_seconds: float = Field(default=60.0, ge=0, allow_inf_nan=False)
 
 
 class ZhizhiWorkerSettings(SettingsModel):

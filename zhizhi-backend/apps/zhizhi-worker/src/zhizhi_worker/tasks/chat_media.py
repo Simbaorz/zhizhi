@@ -12,6 +12,21 @@ def cleanup_chat_media_job() -> dict[str, int]:
 
 
 async def _cleanup_chat_media_job() -> dict[str, int]:
+    from zhizhi_worker.runtime import update_worker_scheduled_intervals
+
     runtime = await get_worker_runtime()
-    result = await runtime.attachment_cleanup.cleanup()
+    provider = getattr(runtime, "platform_config_provider", None)
+    if provider is not None:
+        config = await provider.get()
+        update_worker_scheduled_intervals(
+            cleanup_interval_seconds=config.media_workspace.media_cleanup_interval_seconds,
+            scene_git_dispatch_interval_seconds=(
+                config.sync_scheduler.scene_git_dispatch_interval_seconds
+            ),
+        )
+        result = await runtime.attachment_cleanup.cleanup(
+            pending_ttl_hours=config.media_workspace.pending_attachment_ttl_hours
+        )
+    else:
+        result = await runtime.attachment_cleanup.cleanup()
     return result.model_dump(mode="json")

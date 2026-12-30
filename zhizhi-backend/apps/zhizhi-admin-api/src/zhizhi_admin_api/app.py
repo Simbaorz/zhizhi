@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from gewu_core.config import BootstrapSettings, load_bootstrap_settings_as
 from gewu_core.http import (
@@ -45,6 +46,32 @@ from zhizhi_admin_api.users import router as users_router
 from zhizhi_admin_api.variables import router as variables_router
 
 
+def _route_path(scope: Scope) -> str:
+    path = str(scope.get("path") or "")
+    root_path = str(scope.get("root_path") or "").rstrip("/")
+    if root_path and path.startswith(root_path):
+        stripped = path[len(root_path) :]
+        if not stripped or stripped.startswith("/"):
+            return stripped or "/"
+    return path
+
+
+class AdminPlatformConfigRefreshMiddleware:
+    """Keep this Admin API replica's PlatformConfigProvider fresh within its TTL."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and _route_path(scope).startswith("/api/admin/"):
+            state = getattr(scope.get("app"), "state", None)
+            runtime = getattr(state, "runtime", None)
+            provider = getattr(runtime, "platform_config_provider", None)
+            if provider is not None:
+                await provider.get()
+        await self.app(scope, receive, send)
+
+
 def create_admin_app(
     *,
     bootstrap: BootstrapSettings | None = None,
@@ -79,6 +106,7 @@ def create_admin_app(
         HttpRequestBodyLimitMiddleware,
         body_limit_resolver=admin_request_body_limit,
     )
+    app_.add_middleware(AdminPlatformConfigRefreshMiddleware)
     app_.add_middleware(
         UploadIngressMiddleware,
         request_selector=is_admin_upload_request,

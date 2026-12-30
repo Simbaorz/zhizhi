@@ -274,9 +274,10 @@ class McpBackgroundScanner:
     async def _load_limits(self) -> tuple[float, int]:
         try:
             cfg = await self._config_loader()
+            sync = getattr(cfg, "sync_scheduler", cfg)
             return (
-                max(5.0, float(cfg.mcp_scan_interval_seconds)),
-                max(1, int(cfg.mcp_max_concurrency)),
+                max(5.0, float(sync.mcp_scan_interval_seconds)),
+                max(1, int(sync.mcp_max_concurrency)),
             )
         except Exception:  # noqa: BLE001
             return self._default_interval_seconds, self._default_max_concurrency

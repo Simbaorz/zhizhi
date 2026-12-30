@@ -10,6 +10,7 @@ from gewu_core.http import (
     HttpInfrastructureSettings,
     HttpIngressSettings,
     PasswordTransportSettings,
+    RuntimeFilesystemSettings,
 )
 from zhizhi_platform import (
     ZhizhiBootstrapSettings,
@@ -70,9 +71,16 @@ class AdminCelerySettings(SettingsModel):
     publish_timeout_seconds: float = Field(default=5.0, gt=0)
 
 
+class AdminRuntimeSettings(RuntimeFilesystemSettings):
+    """Process-local runtime filesystem and global-config cache settings."""
+
+    platform_config_cache_ttl_seconds: float = Field(default=60.0, ge=0, allow_inf_nan=False)
+
+
 class AdminApiSettings(HttpInfrastructureSettings):
     """Admin process settings loaded from one Bootstrap-selected YAML file."""
 
+    runtime: AdminRuntimeSettings = Field(default_factory=AdminRuntimeSettings)
     db: ZhizhiDatabaseSettings = Field(default_factory=ZhizhiDatabaseSettings)
     data_mcp: DataMcpClientSettings = Field(default_factory=DataMcpClientSettings)
     password_transport: PasswordTransportSettings = Field(default_factory=PasswordTransportSettings)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from gewu_agent_runtime.tools import PersistencePolicy, Tool, ToolContext, ToolResult
@@ -11,11 +12,90 @@ from zhizhi_platform.data_source.resolution import DataSourceResolver
 from zhizhi_platform.iam import AccessScope
 
 
+def _encoded_json_size(payload: dict[str, Any]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _bounded_truncation_fallback(
+    result: dict[str, Any],
+    max_result_bytes: int,
+    *,
+    original_row_count: int | None = None,
+) -> dict[str, Any]:
+    reason = f"Result exceeded max_result_bytes={max_result_bytes}."
+    payload: dict[str, Any] = {
+        "truncated": True,
+        "row_count": 0,
+        "rows": [],
+        "truncation_reason": reason,
+    }
+    if original_row_count is not None:
+        payload["original_row_count"] = original_row_count
+    tag = result.get("data_source_tag")
+    if isinstance(tag, str) and tag:
+        payload["data_source_tag"] = tag[:64]
+    columns = result.get("columns")
+    if isinstance(columns, list):
+        with_columns = {**payload, "columns": columns}
+        if _encoded_json_size(with_columns) <= max_result_bytes:
+            return with_columns
+    if _encoded_json_size(payload) <= max_result_bytes:
+        return payload
+    for key in ("data_source_tag", "original_row_count", "rows", "row_count"):
+        payload.pop(key, None)
+        if _encoded_json_size(payload) <= max_result_bytes:
+            return payload
+    if _encoded_json_size({"truncated": True}) <= max_result_bytes:
+        budget = max_result_bytes - _encoded_json_size({"truncated": True, "truncation_reason": ""})
+        if budget > 0:
+            payload = {
+                "truncated": True,
+                "truncation_reason": reason.encode("utf-8")[:budget].decode("utf-8", errors="ignore"),
+            }
+            if _encoded_json_size(payload) <= max_result_bytes:
+                return payload
+        return {"truncated": True}
+    return {"truncated": True}
+
+
+def _truncate_result_to_bytes(result: dict[str, Any], max_result_bytes: int) -> dict[str, Any]:
+    if max_result_bytes <= 0:
+        return {"truncated": True}
+    if _encoded_json_size(result) <= max_result_bytes:
+        return result
+    rows = result.get("rows")
+    if not isinstance(rows, list):
+        return _bounded_truncation_fallback(result, max_result_bytes)
+    trimmed = dict(result)
+    trimmed["truncated"] = True
+    low, high = 0, len(rows)
+    best = -1
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = {**trimmed, "rows": rows[:mid], "row_count": mid}
+        if _encoded_json_size(candidate) <= max_result_bytes:
+            best = mid
+            low = mid + 1
+        else:
+            high = mid - 1
+    if best < 0:
+        return _bounded_truncation_fallback(
+            result,
+            max_result_bytes,
+            original_row_count=len(rows),
+        )
+    trimmed["rows"] = rows[:best]
+    trimmed["row_count"] = best
+    return trimmed
+
+
 def build_business_data_tool(
     selection: SourceSelection,
     resolver: DataSourceResolver,
     client: DataMcpClient,
     scope: AccessScope,
+    *,
+    max_result_bytes: int | None = None,
 ) -> Tool:
     tags = [source.tag for source in selection.sources]
     dialects = ", ".join(f"{source.tag}={source.driver}" for source in selection.sources)
@@ -44,6 +124,8 @@ def build_business_data_tool(
                 dict(arguments.get("parameters") or {}),
                 str(arguments["purpose"]),
             )
+            if max_result_bytes is not None and isinstance(result, dict):
+                result = _truncate_result_to_bytes(result, max_result_bytes)
             return ToolResult(output=result, model_payload=result)
         except Exception:
             return ToolResult(

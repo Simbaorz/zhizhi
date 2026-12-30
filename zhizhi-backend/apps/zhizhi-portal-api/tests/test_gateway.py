@@ -260,3 +260,30 @@ async def test_login_attempts_are_bounded(gateway):
             "/api/auth/login", json={"username": "missing", "encrypted_password": "wrong"}
         )
     ).status_code == 429
+
+
+async def test_stream_resume_forwards_cursor_and_last_event_id(gateway):
+    client, _, calls = gateway
+    admin_headers = await login(client)
+    created = await account(client, admin_headers)
+    user_headers = await login(client, "demo", False)
+    conversation = (
+        await client.post(
+            "/api/conversations",
+            headers=user_headers,
+            json={"scope_id": created["scopes"][0]["id"]},
+        )
+    ).json()
+    conv_id = conversation["id"]
+    resp = await client.get(
+        f"/api/conversations/{conv_id}/chat/stream/resume",
+        params={"run_id": "run-123", "after_id": "1700000000000-1"},
+        headers={"Last-Event-ID": "1700000000000-1"},
+    )
+    assert resp.status_code == 200
+    forwarded = calls[-1]
+    assert forwarded.url.path == "/api/agent/chat/stream/resume"
+    assert dict(forwarded.url.params)["run_id"] == "run-123"
+    assert dict(forwarded.url.params)["after_id"] == "1700000000000-1"
+    assert dict(forwarded.url.params)["principal_id"] == created["id"]
+    assert forwarded.headers.get("last-event-id") == "1700000000000-1"

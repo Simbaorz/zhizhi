@@ -76,7 +76,7 @@ class ConversationPatch(Input):
 class Chat(Input):
     content: str = Field(default="", max_length=65535)
     request_id: str = Field(min_length=1, max_length=64)
-    attachment_ids: list[str] = Field(default_factory=list, max_length=16)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=20)
     slash_target: SlashTarget | None = None
     agent_key: str = Field(default="", max_length=64)
 
@@ -381,9 +381,12 @@ def create_app(
         body: Any = None,
         files: Any = None,
         data: Any = None,
+        extra_headers: dict[str, str] | None = None,
         stream: bool = False,
     ) -> Response:
         headers: dict[str, str] = {}
+        if extra_headers:
+            headers.update(extra_headers)
         service_token = settings.agent_service_token.get_secret_value().strip()
         if service_token:
             headers["x-zhizhi-service-token"] = service_token
@@ -714,8 +717,58 @@ def create_app(
             return conversation_public(row)
 
     @app.get("/api/conversations/{id}")
-    async def get_conversation(id: str, request: Request) -> Any:
-        return conversation_public(await owned(await current(request), id))
+    async def get_conversation(
+        id: str,
+        request: Request,
+        sync_title: bool = Query(default=False),
+    ) -> Any:
+        account = await current(request)
+        conversation = await owned(account, id)
+        if sync_title:
+            try:
+                ctx = await context(account, id)
+                sync_headers: dict[str, str] = {}
+                service_token = settings.agent_service_token.get_secret_value().strip()
+                if service_token:
+                    sync_headers["x-zhizhi-service-token"] = service_token
+                resp = await app.state.http.get(
+                    f"/api/agent/conversations/{_safe_path_segment(id, '会话 ID')}/pending-ask",
+                    params=ctx,
+                    headers=sync_headers,
+                    timeout=3.0,
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    remote_title = (
+                        str(payload.get("title") or "").strip()
+                        if isinstance(payload, dict)
+                        else ""
+                    )
+                    remote_source = (
+                        str(payload.get("title_source") or "").strip()
+                        if isinstance(payload, dict)
+                        else ""
+                    )
+                    if (
+                        remote_source == "auto"
+                        and remote_title
+                        and remote_title != id
+                        and remote_title != "新对话"
+                        and remote_title != conversation.title
+                    ):
+                        async with app.state.sessions() as db:
+                            row = await db.get(Conversation, id)
+                            if (
+                                row is not None
+                                and row.account_id == account.id
+                                and row.title == conversation.title
+                            ):
+                                row.title = remote_title[:128]
+                                await db.commit()
+                                conversation = row
+            except (httpx.RequestError, ValueError, HTTPException):
+                pass
+        return conversation_public(conversation)
 
     @app.patch("/api/conversations/{id}")
     async def update_conversation(id: str, payload: ConversationPatch, request: Request) -> Any:
@@ -940,6 +993,34 @@ def create_app(
                 except httpx.RequestError:
                     pass
         return result
+
+    @app.get("/api/conversations/{id}/chat/stream/resume")
+    async def resume_chat_stream(
+        id: str,
+        request: Request,
+        run_id: str = Query(default="", max_length=64),
+        after_id: str = Query(default="", max_length=64),
+        cursor: str = Query(default="", max_length=64),
+    ) -> Response:
+        ctx = await context(await current(request), id)
+        query: dict[str, Any] = {**ctx}
+        if run_id.strip():
+            query["run_id"] = run_id.strip()
+        if after_id.strip():
+            query["after_id"] = after_id.strip()
+        if cursor.strip():
+            query["cursor"] = cursor.strip()
+        extra_headers: dict[str, str] = {}
+        last_event_id = (request.headers.get("last-event-id") or "").strip()
+        if last_event_id:
+            extra_headers["Last-Event-ID"] = last_event_id
+        return await forward(
+            "GET",
+            "/api/agent/chat/stream/resume",
+            query=query,
+            extra_headers=extra_headers or None,
+            stream=True,
+        )
 
     @app.post("/api/conversations/{id}/chat/ask-answer")
     async def ask(id: str, payload: Ask, request: Request) -> Response:

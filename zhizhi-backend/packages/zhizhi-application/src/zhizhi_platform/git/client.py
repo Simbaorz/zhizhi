@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -169,13 +169,22 @@ class RestrictedGitRepositoryClient:
         self,
         command_timeout_seconds: int = 120,
         max_clone_overhead_bytes: int = 64 * 1024 * 1024,
+        *,
+        command_timeout_seconds_provider: Callable[[], int] | None = None,
     ) -> None:
         if command_timeout_seconds < 1:
             raise ValueError("command_timeout_seconds must be greater than zero")
         if max_clone_overhead_bytes < 0:
             raise ValueError("max_clone_overhead_bytes must not be negative")
-        self._command_timeout_seconds = command_timeout_seconds
+        self._default_command_timeout_seconds = command_timeout_seconds
+        self._command_timeout_seconds_provider = command_timeout_seconds_provider
         self._max_clone_overhead_bytes = max_clone_overhead_bytes
+
+    @property
+    def _command_timeout_seconds(self) -> int:
+        if self._command_timeout_seconds_provider is not None:
+            return max(1, int(self._command_timeout_seconds_provider()))
+        return self._default_command_timeout_seconds
 
     @staticmethod
     def validate_url(repo_url: str) -> str:

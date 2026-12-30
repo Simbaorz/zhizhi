@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from zhizhi.assets import (
@@ -58,6 +59,7 @@ from zhizhi_platform.iam import (
     validate_security_configuration,
 )
 from zhizhi_platform.iam.adapters.mysql import MysqlAdminOrgManageRepository
+from zhizhi_platform.iam.settings import LoginThrottleSettings
 from zhizhi_platform.llm import (
     ConfiguredLLMCredentialCipher,
     ProviderConnectivityTester,
@@ -66,7 +68,15 @@ from zhizhi_platform.llm import (
 from zhizhi_platform.llm.adapters.mysql import MysqlLLMAdminRepository
 from zhizhi_platform.mcp import McpCatalogService, McpRemoteClient, McpRepository
 from zhizhi_platform.mcp.service import McpBackgroundScanner
-from zhizhi_platform.platform_config import PlatformConfigRepository
+from zhizhi_platform.platform_config import (
+    MediaWorkspaceConfig,
+    PlatformConfigProvider,
+    PlatformConfigRepository,
+    PlatformConfigSnapshot,
+    SecurityConfig,
+    SyncSchedulerConfig,
+    clamp_platform_int,
+)
 from zhizhi_platform.prompt_management.presets import seed_prompt_presets
 from zhizhi_platform.prompt_management.repository import PromptRepository
 from zhizhi_platform.resource_access import ResourceAccessRepository, ResourceGrantAdminService
@@ -133,6 +143,7 @@ class ZhizhiAdminApiRuntime:
         self.resource_grant_service: ResourceGrantAdminService | None = None
         self.agent_service: AgentAdminService | None = None
         self.platform_config_repository: PlatformConfigRepository | None = None
+        self.platform_config_provider: PlatformConfigProvider | None = None
         self.runtime_monitor_repository: RuntimeMonitorRepository | None = None
         self._mcp_scanner: McpBackgroundScanner | None = None
         self._monitor_reporter: RuntimeMonitorReporter | None = None
@@ -204,6 +215,96 @@ class ZhizhiAdminApiRuntime:
         sessions = self._database.sessions
         if engine is None or sessions is None:
             raise RuntimeError("Admin API database dependencies were not initialized.")
+        await ensure_schema(
+            engine,
+            auto_create=should_auto_create_schema(self.bootstrap),
+        )
+        platform_config_repo = PlatformConfigRepository(sessions)
+        self.platform_config_repository = platform_config_repo
+        initial_config = PlatformConfigSnapshot(
+            sync_scheduler=SyncSchedulerConfig(
+                scene_git_command_timeout_seconds=clamp_platform_int(
+                    settings.scene_git.command_timeout_seconds,
+                    minimum=10,
+                    maximum=1800,
+                    default=120,
+                ),
+            ),
+            media_workspace=MediaWorkspaceConfig(
+                workspace_max_file_bytes=clamp_platform_int(
+                    settings.workspace.max_file_bytes,
+                    minimum=1024,
+                    maximum=100 * 1024 * 1024,
+                    default=5 * 1024 * 1024,
+                ),
+                workspace_max_skill_package_bytes=clamp_platform_int(
+                    settings.workspace.max_skill_package_bytes,
+                    minimum=1024 * 1024,
+                    maximum=500 * 1024 * 1024,
+                    default=50 * 1024 * 1024,
+                ),
+                workspace_max_scene_package_bytes=clamp_platform_int(
+                    settings.workspace.max_scene_package_bytes,
+                    minimum=1024 * 1024,
+                    maximum=2 * 1024 * 1024 * 1024,
+                    default=500 * 1024 * 1024,
+                ),
+                workspace_max_listing_entries=clamp_platform_int(
+                    settings.workspace.max_listing_entries,
+                    minimum=10,
+                    maximum=20000,
+                    default=1000,
+                ),
+            ),
+            security=SecurityConfig(
+                login_throttle_enabled=bool(settings.login_throttle.enabled),
+                login_throttle_max_failures=clamp_platform_int(
+                    settings.login_throttle.max_failures,
+                    minimum=1,
+                    maximum=50,
+                    default=5,
+                ),
+                login_throttle_window_seconds=clamp_platform_int(
+                    settings.login_throttle.window_seconds,
+                    minimum=30,
+                    maximum=24 * 60 * 60,
+                    default=300,
+                ),
+                login_throttle_lockout_seconds=clamp_platform_int(
+                    settings.login_throttle.lockout_seconds,
+                    minimum=30,
+                    maximum=24 * 60 * 60,
+                    default=900,
+                ),
+            ),
+        )
+        platform_config_provider = PlatformConfigProvider(
+            lambda: platform_config_repo.load(fallback=initial_config),
+            initial=initial_config,
+            cache_ttl_seconds=settings.runtime.platform_config_cache_ttl_seconds,
+        )
+        await platform_config_provider.get(force_refresh=True)
+        self.platform_config_provider = platform_config_provider
+
+        async def _load_login_throttle() -> LoginThrottleSettings:
+            snapshot = await platform_config_provider.get()
+            if snapshot.versions["security"] == 0:
+                return settings.login_throttle
+            sec = snapshot.security
+            enabled = sec.login_throttle_enabled
+            if enabled and not settings.redis.enabled:
+                logging.getLogger(__name__).warning(
+                    "Login throttle is enabled in platform config but Redis is disabled; "
+                    "disabling throttle for safety."
+                )
+                enabled = False
+            return LoginThrottleSettings(
+                enabled=enabled,
+                max_failures=sec.login_throttle_max_failures,
+                window_seconds=sec.login_throttle_window_seconds,
+                lockout_seconds=sec.login_throttle_lockout_seconds,
+            )
+
         self._iam = ZhizhiAdminIamRuntime(
             self.bootstrap,
             sessions=sessions,
@@ -211,12 +312,9 @@ class ZhizhiAdminApiRuntime:
             login_throttle=settings.login_throttle,
             limits=settings.iam,
             login_throttle_backend=login_backend,
+            login_throttle_provider=_load_login_throttle,
         )
         await self._iam.startup()
-        await ensure_schema(
-            engine,
-            auto_create=should_auto_create_schema(self.bootstrap),
-        )
         if (
             self._iam.admin_user_repository is None
             or self._iam.admin_session_repository is None
@@ -271,7 +369,12 @@ class ZhizhiAdminApiRuntime:
         git_repository = MysqlAdminGitRepository(sessions)
         self.git_service = ZhizhiGitAdminService(
             repository=git_repository,
-            client=RestrictedGitRepositoryClient(settings.scene_git.command_timeout_seconds),
+            client=RestrictedGitRepositoryClient(
+                settings.scene_git.command_timeout_seconds,
+                command_timeout_seconds_provider=lambda: (
+                    platform_config_provider.cached().sync_scheduler.scene_git_command_timeout_seconds
+                ),
+            ),
             org_repository=self._iam.admin_org_repository,
             cipher=ConfiguredGitCredentialCipher(settings.storage_encryption.key),
         )
@@ -316,7 +419,6 @@ class ZhizhiAdminApiRuntime:
             resource_access_repo,
             audit=self.audit_writer,
         )
-        self.platform_config_repository = PlatformConfigRepository(sessions)
         self.runtime_monitor_repository = RuntimeMonitorRepository(sessions)
         if settings.workspace.storage_root.strip():
             workspace_root = resolve_workspace_storage_root(
@@ -328,6 +430,7 @@ class ZhizhiAdminApiRuntime:
                 max_skill_package_bytes=settings.workspace.max_skill_package_bytes,
                 max_scene_package_bytes=settings.workspace.max_scene_package_bytes,
                 max_listing_entries=settings.workspace.max_listing_entries,
+                limits_provider=lambda: platform_config_provider.cached().media_workspace,
             )
             shared_asset_repository = MysqlSharedAssetRepository(sessions)
             self.skill_service = ZhizhiAssetAdminService(
@@ -371,7 +474,7 @@ class ZhizhiAdminApiRuntime:
         self._started = True
         self._mcp_scanner = McpBackgroundScanner(
             self.mcp_service,
-            config_loader=self.platform_config_repository.load,
+            config_loader=platform_config_provider.get,
         )
         await self._mcp_scanner.start()
         self._monitor_reporter = RuntimeMonitorReporter(
@@ -449,6 +552,7 @@ class ZhizhiAdminApiRuntime:
         self.resource_grant_service = None
         self.agent_service = None
         self.platform_config_repository = None
+        self.platform_config_provider = None
         self.runtime_monitor_repository = None
         if self.mcp_remote_client is not None:
             await self.mcp_remote_client.aclose()

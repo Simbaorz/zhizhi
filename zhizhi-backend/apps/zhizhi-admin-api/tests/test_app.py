@@ -199,6 +199,8 @@ def test_admin_app_owns_a_started_runtime_and_health_contract(tmp_path: Path) ->
         "/api/admin/agents/{agent_id}/clone",
         "/api/admin/agents/{agent_id}/preview-prompt",
         "/api/admin/global-config",
+        "/api/admin/global-config/micro-compact-tools",
+        "/api/admin/global-config/{section}",
         "/api/admin/runtime-monitor",
     }
 

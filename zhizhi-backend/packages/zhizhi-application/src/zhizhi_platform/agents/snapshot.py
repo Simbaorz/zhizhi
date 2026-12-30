@@ -215,6 +215,7 @@ class AgentSnapshotStore:
         loader: Callable[[], Awaitable[AgentSnapshot]] | None = None,
         refresh_interval_seconds: float = DEFAULT_AGENT_SNAPSHOT_REFRESH_INTERVAL_SECONDS,
         interval_provider: Callable[[], Awaitable[float]] | None = None,
+        refresh_interval_seconds_provider: Callable[[], float] | None = None,
         refresh_timeout_seconds: float = DEFAULT_AGENT_SNAPSHOT_REFRESH_TIMEOUT_SECONDS,
         jitter_ratio: float = DEFAULT_AGENT_SNAPSHOT_REFRESH_JITTER_RATIO,
     ) -> None:
@@ -241,6 +242,7 @@ class AgentSnapshotStore:
         self._loader = loader
         self._refresh_interval_seconds = float(refresh_interval_seconds)
         self._interval_provider = interval_provider
+        self._refresh_interval_seconds_provider = refresh_interval_seconds_provider
         self._refresh_timeout_seconds = float(refresh_timeout_seconds)
         self._jitter_ratio = float(jitter_ratio)
         self._task: asyncio.Task[None] | None = None
@@ -252,6 +254,8 @@ class AgentSnapshotStore:
 
     @property
     def refresh_interval_seconds(self) -> float:
+        if self._refresh_interval_seconds_provider is not None:
+            return max(0.0, float(self._refresh_interval_seconds_provider()))
         return self._refresh_interval_seconds
 
     @property
@@ -259,7 +263,13 @@ class AgentSnapshotStore:
         return self._task is not None and not self._task.done()
 
     async def start(self) -> None:
-        if self._task is not None or self._loader is None or self._refresh_interval_seconds <= 0:
+        if self._task is not None or self._loader is None:
+            return
+        if (
+            self._refresh_interval_seconds_provider is None
+            and self._interval_provider is None
+            and self._refresh_interval_seconds <= 0
+        ):
             return
         self._task = asyncio.create_task(self._run(), name="zhizhi-agent-snapshot-refresh")
 
@@ -301,11 +311,13 @@ class AgentSnapshotStore:
             return True
 
     async def _resolve_interval_seconds(self) -> float:
+        if self._refresh_interval_seconds_provider is not None:
+            return self.refresh_interval_seconds
         if self._interval_provider is None:
             return self._refresh_interval_seconds
         try:
             dynamic = float(await self._interval_provider())
-            if math.isfinite(dynamic) and dynamic > 0:
+            if math.isfinite(dynamic) and dynamic >= 0:
                 self._refresh_interval_seconds = dynamic
         except Exception as exc:  # noqa: BLE001
             logger.debug(
@@ -315,7 +327,9 @@ class AgentSnapshotStore:
         return self._refresh_interval_seconds
 
     def _next_delay_seconds(self, base_interval: float | None = None) -> float:
-        interval = self._refresh_interval_seconds if base_interval is None else base_interval
+        interval = self.refresh_interval_seconds if base_interval is None else base_interval
+        if interval <= 0:
+            return 60.0
         if self._jitter_ratio <= 0:
             return interval
         spread = interval * self._jitter_ratio
@@ -325,7 +339,8 @@ class AgentSnapshotStore:
         while True:
             interval = await self._resolve_interval_seconds()
             await asyncio.sleep(self._next_delay_seconds(interval))
-            await self.refresh_once()
+            if await self._resolve_interval_seconds() > 0:
+                await self.refresh_once()
 
 
 type AgentSnapshotSource = AgentSnapshot | AgentSnapshotStore

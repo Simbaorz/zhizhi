@@ -24,7 +24,7 @@ class PortalSettings(SettingsModel):
     agent_service_token: SecretStr = Field(default=SecretStr(""))
     cookie_secure: bool = True
     session_hours: int = Field(default=12, ge=1, le=168)
-    max_image_bytes: int = Field(default=8 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024)
+    max_image_bytes: int = Field(default=50 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
 
     @model_validator(mode="after")
     def reject_whitespace_service_token(self) -> "PortalSettings":

@@ -12,6 +12,7 @@ from gewu_agent_runtime import AgentRuntime, ImagePayloadManager, initialize_con
 from gewu_agent_runtime.adapters.llm import DefaultProviderChatModelFactory
 from gewu_agent_runtime.adapters.mysql import SqlAlchemyRuntimeStore
 from gewu_agent_runtime.adapters.redis import RedisRunLease, RedisStateCache
+from gewu_agent_runtime.compaction import CompactionPolicy, MicroCompactPolicy
 from gewu_agent_runtime.subagents import SubAgentExecutor
 from gewu_core import ConfiguredJsonSecretCipher
 from gewu_core.apollo_config import load_settings_once
@@ -57,7 +58,17 @@ from zhizhi_platform.llm.capability import ZhizhiModelCapabilityBuilder
 from zhizhi_platform.mcp.client import McpRemoteClient
 from zhizhi_platform.mcp.repository import McpRepository
 from zhizhi_platform.mcp.runtime import ManagedMcpRuntime
-from zhizhi_platform.platform_config import PlatformConfigRepository
+from zhizhi_platform.platform_config import (
+    DEFAULT_PLATFORM_CONFIG_CACHE_TTL_SECONDS,
+    ContextCompactionConfig,
+    ConversationRuntimeConfig,
+    MediaWorkspaceConfig,
+    PlatformConfigProvider,
+    PlatformConfigRepository,
+    PlatformConfigSnapshot,
+    SyncSchedulerConfig,
+    clamp_platform_int,
+)
 from zhizhi_platform.prompt_management.presets import seed_prompt_presets
 from zhizhi_platform.resource_access.repository import ResourceAccessRepository
 from zhizhi_platform.runtime_monitor import (
@@ -80,11 +91,170 @@ from zhizhi_platform.security import validate_storage_secret
 from zhizhi_platform.turn_feedback import MysqlTurnFeedbackRepository, seed_turn_feedback_options
 from zhizhi_platform.workspace import resolve_workspace_storage_root
 from zhizhi_web_api.mysql_scope import MysqlAgentScopeResolver
+from zhizhi_web_api.run_streams import RedisRunEventStreamStore, TurnStreamManager
 from zhizhi_web_api.settings import WebApiSettings
 from zhizhi_web_api.slash_catalog import MysqlSlashCatalog
 
 logger = logging.getLogger(__name__)
 SUBSCRIBER_ID = "zhizhi"
+
+
+def _initial_platform_config_from_settings(settings: Any) -> PlatformConfigSnapshot:
+    agent = getattr(settings, "agent", None)
+    media = getattr(settings, "media", None)
+    workspace = getattr(settings, "workspace", None)
+    if agent is not None:
+        hard_limit = clamp_platform_int(
+            getattr(agent, "full_compaction_hard_limit_percent", 90),
+            minimum=2,
+            maximum=100,
+            default=90,
+        )
+        trigger = clamp_platform_int(
+            getattr(agent, "full_compaction_trigger_percent", 75),
+            minimum=2,
+            maximum=min(99, hard_limit),
+            default=min(75, hard_limit),
+        )
+        target = clamp_platform_int(
+            getattr(agent, "full_compaction_target_percent", 50),
+            minimum=1,
+            maximum=min(98, trigger - 1),
+            default=min(50, trigger - 1),
+        )
+        context_compaction = ContextCompactionConfig(
+            full_compaction_enabled=bool(getattr(agent, "full_compaction_enabled", True)),
+            full_compaction_wall_time_seconds=clamp_platform_int(
+                getattr(agent, "full_compaction_wall_time_seconds", 180),
+                minimum=30,
+                maximum=900,
+                default=180,
+            ),
+            full_compaction_trigger_percent=trigger,
+            full_compaction_target_percent=target,
+            full_compaction_hard_limit_percent=hard_limit,
+            full_compaction_max_output_tokens=clamp_platform_int(
+                getattr(agent, "full_compaction_max_output_tokens", 4096),
+                minimum=512,
+                maximum=16384,
+                default=4096,
+            ),
+            micro_compact_keep_recent_tool_results=clamp_platform_int(
+                getattr(agent, "micro_compact_keep_recent_tool_results", 5),
+                minimum=0,
+                maximum=50,
+                default=5,
+            ),
+        )
+    else:
+        context_compaction = ContextCompactionConfig()
+
+    return PlatformConfigSnapshot(
+        context_compaction=context_compaction,
+        conversation_runtime=ConversationRuntimeConfig(
+            ask_user_timeout_seconds=clamp_platform_int(
+                getattr(agent, "ask_user_timeout_seconds", 300) if agent is not None else 300,
+                minimum=30,
+                maximum=3600,
+                default=300,
+            ),
+            run_lease_ttl_seconds=clamp_platform_int(
+                getattr(agent, "run_lease_ttl_seconds", 300) if agent is not None else 300,
+                minimum=30,
+                maximum=3600,
+                default=300,
+            ),
+            pending_ask_cleanup_interval_seconds=clamp_platform_int(
+                getattr(agent, "pending_ask_cleanup_interval_seconds", 60)
+                if agent is not None
+                else 60,
+                minimum=60,
+                maximum=3600,
+                default=60,
+            ),
+            state_cache_ttl_seconds=clamp_platform_int(
+                getattr(agent, "state_cache_ttl_seconds", 24 * 60 * 60)
+                if agent is not None
+                else 24 * 60 * 60,
+                minimum=60,
+                maximum=7 * 24 * 60 * 60,
+                default=24 * 60 * 60,
+            ),
+            snapshot_refresh_interval_seconds=clamp_platform_int(
+                getattr(agent, "agent_snapshot_refresh_interval_seconds", 300)
+                if agent is not None
+                else 300,
+                minimum=0,
+                maximum=24 * 60 * 60,
+                default=300,
+            ),
+            business_data_max_tool_result_bytes=clamp_platform_int(
+                getattr(agent, "business_data_max_tool_result_bytes", 512 * 1024)
+                if agent is not None
+                else 512 * 1024,
+                minimum=2048,
+                maximum=16 * 1024 * 1024,
+                default=512 * 1024,
+            ),
+        ),
+        sync_scheduler=SyncSchedulerConfig(
+            mcp_validate_output_schema=(
+                bool(getattr(agent, "mcp_validate_output_schema", False))
+                if agent is not None
+                else False
+            ),
+        ),
+        media_workspace=MediaWorkspaceConfig(
+            max_image_bytes=clamp_platform_int(
+                media.max_image_bytes if media is not None else 5 * 1024 * 1024,
+                minimum=1024,
+                maximum=50 * 1024 * 1024,
+                default=5 * 1024 * 1024,
+            ),
+            max_images_per_message=clamp_platform_int(
+                media.max_images_per_message if media is not None else 4,
+                minimum=1,
+                maximum=20,
+                default=4,
+            ),
+            pending_attachment_ttl_hours=clamp_platform_int(
+                media.pending_attachment_ttl_hours if media is not None else 24,
+                minimum=1,
+                maximum=720,
+                default=24,
+            ),
+            media_cleanup_interval_seconds=clamp_platform_int(
+                media.cleanup_interval_seconds if media is not None else 3600,
+                minimum=60,
+                maximum=24 * 60 * 60,
+                default=3600,
+            ),
+            workspace_max_file_bytes=clamp_platform_int(
+                workspace.max_file_bytes if workspace is not None else 5 * 1024 * 1024,
+                minimum=1024,
+                maximum=100 * 1024 * 1024,
+                default=5 * 1024 * 1024,
+            ),
+            workspace_max_skill_package_bytes=clamp_platform_int(
+                workspace.max_skill_package_bytes if workspace is not None else 50 * 1024 * 1024,
+                minimum=1024 * 1024,
+                maximum=500 * 1024 * 1024,
+                default=50 * 1024 * 1024,
+            ),
+            workspace_max_scene_package_bytes=clamp_platform_int(
+                workspace.max_scene_package_bytes if workspace is not None else 500 * 1024 * 1024,
+                minimum=1024 * 1024,
+                maximum=2 * 1024 * 1024 * 1024,
+                default=500 * 1024 * 1024,
+            ),
+            workspace_max_listing_entries=clamp_platform_int(
+                workspace.max_listing_entries if workspace is not None else 1000,
+                minimum=10,
+                maximum=20000,
+                default=1000,
+            ),
+        ),
+    )
 
 
 class ZhizhiApiRuntime:
@@ -112,6 +282,8 @@ class ZhizhiApiRuntime:
         self._title_coordinator: ConversationTitleCoordinator | None = None
         self._monitor_reporter: RuntimeMonitorReporter | None = None
         self._app_state: Any = None
+        self.platform_config_provider: PlatformConfigProvider | None = None
+        self.turn_stream_manager: TurnStreamManager | None = None
         self.service: AgentWorkbenchService | None = None
         self.catalog: MysqlSlashCatalog | None = None
         self._started = False
@@ -178,11 +350,27 @@ class ZhizhiApiRuntime:
         await seed_prompt_presets(sessions)
         await seed_turn_feedback_options(sessions)
 
+        runtime_settings = getattr(settings, "runtime", None)
+        cache_ttl_seconds = float(
+            getattr(
+                runtime_settings,
+                "platform_config_cache_ttl_seconds",
+                DEFAULT_PLATFORM_CONFIG_CACHE_TTL_SECONDS,
+            )
+        )
+        initial_platform_config = _initial_platform_config_from_settings(settings)
         platform_config_repo = PlatformConfigRepository(sessions)
+        platform_config_provider = PlatformConfigProvider(
+            lambda: platform_config_repo.load(fallback=initial_platform_config),
+            initial=initial_platform_config,
+            cache_ttl_seconds=cache_ttl_seconds,
+        )
+        await platform_config_provider.get(force_refresh=True)
+        self.platform_config_provider = platform_config_provider
 
         async def _load_snapshot_interval() -> float:
-            cfg = await platform_config_repo.load()
-            return float(cfg.agent_snapshot_refresh_interval_seconds)
+            snapshot = await platform_config_provider.get()
+            return float(snapshot.conversation_runtime.snapshot_refresh_interval_seconds)
 
         initial_snapshot = await load_agent_snapshot(sessions, validate=False)
         self._agent_snapshot_store = AgentSnapshotStore(
@@ -288,12 +476,33 @@ class ZhizhiApiRuntime:
         sessions: async_sessionmaker[AsyncSession],
         settings: WebApiSettings,
     ) -> None:
+        platform_config_provider = self.platform_config_provider
+        if platform_config_provider is None:
+            runtime_settings = getattr(settings, "runtime", None)
+            cache_ttl_seconds = float(
+                getattr(
+                    runtime_settings,
+                    "platform_config_cache_ttl_seconds",
+                    DEFAULT_PLATFORM_CONFIG_CACHE_TTL_SECONDS,
+                )
+            )
+            initial_platform_config = _initial_platform_config_from_settings(settings)
+            platform_config_repo = PlatformConfigRepository(sessions)
+            platform_config_provider = PlatformConfigProvider(
+                lambda: platform_config_repo.load(fallback=initial_platform_config),
+                initial=initial_platform_config,
+                cache_ttl_seconds=cache_ttl_seconds,
+            )
+            self.platform_config_provider = platform_config_provider
         workspace_root = resolve_workspace_storage_root(
             settings.workspace.storage_root, self.bootstrap.project_home
         )
         workspace_backends = ZhizhiFilesystemWorkspaceBackendFactory(
             workspace_root,
             max_file_bytes=settings.workspace.max_file_bytes,
+            max_file_bytes_provider=lambda: (
+                platform_config_provider.cached().media_workspace.workspace_max_file_bytes
+            ),
         )
         self._http_client = _build_http_client(settings)
         self._model_factory = DefaultProviderChatModelFactory(http_client=self._http_client)
@@ -305,6 +514,9 @@ class ZhizhiApiRuntime:
                 model_repository,
                 self._model_factory,  # noqa
                 ConfiguredLLMCredentialCipher(settings.storage_encryption.key),
+                compaction_max_output_tokens_provider=lambda: (
+                    platform_config_provider.cached().context_compaction.full_compaction_max_output_tokens
+                ),
             ),
         )
         shared_assets = MysqlSharedAssetRepository(sessions)
@@ -339,11 +551,17 @@ class ZhizhiApiRuntime:
                 redis_connection,
                 key_prefix=prefix,
                 ttl_seconds=settings.agent.run_lease_ttl_seconds,
+                ttl_seconds_provider=lambda: (
+                    platform_config_provider.cached().conversation_runtime.run_lease_ttl_seconds
+                ),
             ),
             state_cache=RedisStateCache(
                 redis_connection,
                 key_prefix=f"{prefix}:state",
                 default_ttl_seconds=settings.agent.state_cache_ttl_seconds,
+                default_ttl_seconds_provider=lambda: (
+                    platform_config_provider.cached().conversation_runtime.state_cache_ttl_seconds
+                ),
             ),
             image_payload_manager=image_payload_manager,
             micro_compact_keep_recent_tool_results=(
@@ -354,6 +572,9 @@ class ZhizhiApiRuntime:
             admission_timeout_seconds=settings.agent.admission_timeout_seconds,
             pending_ask_cleanup_interval_seconds=(
                 settings.agent.pending_ask_cleanup_interval_seconds
+            ),
+            pending_ask_cleanup_interval_seconds_provider=lambda: (
+                platform_config_provider.cached().conversation_runtime.pending_ask_cleanup_interval_seconds
             ),
         )
         scopes = MysqlAgentScopeResolver(engine)
@@ -370,6 +591,10 @@ class ZhizhiApiRuntime:
             McpRepository(sessions),
             self._mcp_remote_client,
             resource_access,
+            validate_output_schema=settings.agent.mcp_validate_output_schema,
+            validate_output_schema_provider=lambda: (
+                platform_config_provider.cached().sync_scheduler.mcp_validate_output_schema
+            ),
         )
         subagent_executor = SubAgentExecutor(store)
         self._title_coordinator = ConversationTitleCoordinator(
@@ -397,6 +622,21 @@ class ZhizhiApiRuntime:
                 subagent_executor=subagent_executor,
                 max_iterations=settings.agent.max_iterations,
                 ask_timeout_seconds=settings.agent.ask_user_timeout_seconds,
+                business_data_max_result_bytes=settings.agent.business_data_max_tool_result_bytes,
+                compaction_policy=CompactionPolicy(
+                    enabled=settings.agent.full_compaction_enabled,
+                    trigger_percent=settings.agent.full_compaction_trigger_percent,
+                    target_percent=settings.agent.full_compaction_target_percent,
+                    hard_limit_percent=settings.agent.full_compaction_hard_limit_percent,
+                    wall_time_seconds=settings.agent.full_compaction_wall_time_seconds,
+                    micro_compact=MicroCompactPolicy(
+                        keep_recent_tool_results=(
+                            settings.agent.micro_compact_keep_recent_tool_results
+                        )
+                    ),
+                ),
+                compaction_max_output_tokens=settings.agent.full_compaction_max_output_tokens,
+                platform_config=platform_config_provider,
                 assistant_name=settings.agent.assistant_name,
                 language=settings.agent.language,
             ),
@@ -411,6 +651,7 @@ class ZhizhiApiRuntime:
             title_coordinator=self._title_coordinator,
             max_image_bytes=settings.media.max_image_bytes,
             max_images_per_message=settings.media.max_images_per_message,
+            platform_config=platform_config_provider,
         )
         self.catalog = MysqlSlashCatalog(
             scopes=scopes,
@@ -419,13 +660,18 @@ class ZhizhiApiRuntime:
             store=store,
             resource_access=resource_access,
         )
+        self.turn_stream_manager = TurnStreamManager(
+            RedisRunEventStreamStore(redis_connection, key_prefix=prefix)
+        )
 
     async def shutdown(self) -> None:
         self._started = False
+        self.platform_config_provider = None
         self.service = None
         self.catalog = None
         steps: list[tuple[str, Any]] = []
         for name, attr, method in (
+            ("turn_stream_manager", "turn_stream_manager", "shutdown"),
             ("monitor_reporter", "_monitor_reporter", "stop"),
             ("agent_snapshot_store", "_agent_snapshot_store", "stop"),
             ("title_coordinator", "_title_coordinator", "shutdown"),
@@ -451,7 +697,12 @@ class ZhizhiApiRuntime:
 
     @property
     def ready(self) -> bool:
-        return self._started and self.service is not None and self.catalog is not None
+        return (
+            self._started
+            and self.service is not None
+            and self.catalog is not None
+            and self.turn_stream_manager is not None
+        )
 
 
 def _build_http_client(settings: WebApiSettings) -> httpx.AsyncClient:

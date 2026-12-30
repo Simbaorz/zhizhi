@@ -99,6 +99,28 @@ export interface ChatMessage {
   transient?: boolean;
 }
 
+export interface RunTimingSummary {
+  duration_ms: number;
+  prepare_ms: number;
+  image_analysis_ms: number;
+  compaction_ms: number;
+  ttft_ms: number | null;
+  llm_ms: number;
+  llm_calls: number;
+  tool_ms: number;
+  tool_calls: number;
+  wall_ms: number | null;
+}
+
+export interface RunTimingView {
+  status: string;
+  duration_ms: number | null;
+  approximate?: boolean;
+  started_at?: string | null;
+  finished_at?: string | null;
+  timing?: RunTimingSummary | null;
+}
+
 export interface MessagePage {
   conversation_id: string;
   messages: ChatMessage[];
@@ -109,6 +131,10 @@ export interface MessagePage {
   agent_key?: string;
   agent_name?: string;
   feedback_by_run?: Record<string, TurnFeedbackRecord>;
+  run_timings?: Record<string, RunTimingView>;
+  duration_ms?: number | null;
+  approximate?: boolean;
+  timing?: RunTimingSummary | null;
 }
 
 export interface ConversationState {
@@ -140,6 +166,7 @@ export interface PendingAsk {
 }
 
 export interface StreamEvent {
+  id?: string;
   event: string;
   data: Record<string, unknown>;
 }

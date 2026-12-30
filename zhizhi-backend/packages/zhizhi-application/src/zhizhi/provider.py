@@ -17,7 +17,7 @@ from gewu_agent_runtime import (
     TurnRequest,
 )
 from gewu_agent_runtime.builtins import SceneCatalog, SkillCatalog, SkillDocument
-from gewu_agent_runtime.compaction import CompactionModel, CompactionPolicy
+from gewu_agent_runtime.compaction import CompactionModel, CompactionPolicy, MicroCompactPolicy
 from gewu_agent_runtime.invocation import InvocationTarget, InvocationTargetKind
 from gewu_agent_runtime.llm import ChatModel, ModelRequestContext
 from gewu_agent_runtime.prompts import SystemPrompt
@@ -60,6 +60,10 @@ class ResolvedTurnCapabilities(BaseModel):
     agent_record: ManagedAgentRecord | None = None
     max_iterations: int = Field(default=50, ge=1)
     ask_timeout_seconds: int = Field(default=300, ge=1)
+    micro_compact_policy: MicroCompactPolicy | None = None
+    compaction_policy: CompactionPolicy | None = None
+    compaction_max_output_tokens: int = Field(default=4096, ge=256)
+    compaction_policy_explicit: bool = False
 
 
 class TurnCapabilityResolver(Protocol):
@@ -260,8 +264,11 @@ class ZhizhiRuntimeProvider:
         workspace = build_read_only_workspace(resolved.workspace_backends)
         return TurnBindings(
             model=resolved.model,
+            micro_compact_policy=resolved.micro_compact_policy,
             compaction_policy=(
-                CompactionPolicy() if resolved.compaction_model is not None else None
+                resolved.compaction_policy
+                if resolved.compaction_policy_explicit or resolved.compaction_policy is not None
+                else (CompactionPolicy() if resolved.compaction_model is not None else None)
             ),
             compaction_model=resolved.compaction_model,
             workspace=workspace,

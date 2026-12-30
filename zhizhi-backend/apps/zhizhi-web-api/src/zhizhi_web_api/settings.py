@@ -6,7 +6,7 @@ from pydantic import Field, SecretStr, model_validator
 
 from gewu_core import StorageEncryptionSettings
 from gewu_core.config import SettingsModel
-from gewu_core.http import HttpInfrastructureSettings
+from gewu_core.http import HttpInfrastructureSettings, RuntimeFilesystemSettings
 from zhizhi_platform import (
     ChatMediaSettings,
     ZhizhiBootstrapSettings,
@@ -41,6 +41,14 @@ class AgentSettings(SettingsModel):
     ask_user_timeout_seconds: int = Field(default=300, ge=1)
     pending_ask_cleanup_interval_seconds: int = Field(default=60, ge=1)
     micro_compact_keep_recent_tool_results: int = Field(default=5, ge=0)
+    full_compaction_enabled: bool = True
+    full_compaction_wall_time_seconds: float = Field(default=180.0, ge=30.0)
+    full_compaction_trigger_percent: int = Field(default=75, ge=1, le=99)
+    full_compaction_target_percent: int = Field(default=50, ge=1, le=98)
+    full_compaction_hard_limit_percent: int = Field(default=90, ge=1, le=100)
+    full_compaction_max_output_tokens: int = Field(default=4096, ge=256)
+    business_data_max_tool_result_bytes: int = Field(default=512 * 1024, ge=2048)
+    mcp_validate_output_schema: bool = False
     encrypt_tool_results: bool = False
     encrypt_compaction_summaries: bool = False
     image_raw_in_flight_bytes: int = Field(default=128 * 1024 * 1024, ge=1)
@@ -59,7 +67,14 @@ class AgentSettings(SettingsModel):
         return self
 
 
+class WebRuntimeSettings(RuntimeFilesystemSettings):
+    """Process-local runtime filesystem and global-config cache settings."""
+
+    platform_config_cache_ttl_seconds: float = Field(default=60.0, ge=0, allow_inf_nan=False)
+
+
 class WebApiSettings(HttpInfrastructureSettings):
+    runtime: WebRuntimeSettings = Field(default_factory=WebRuntimeSettings)
     data_mcp: DataMcpClientSettings = Field(default_factory=DataMcpClientSettings)
     db: ZhizhiDatabaseSettings = Field(default_factory=ZhizhiDatabaseSettings)
     redis: ZhizhiRedisSettings = Field(default_factory=ZhizhiRedisSettings)

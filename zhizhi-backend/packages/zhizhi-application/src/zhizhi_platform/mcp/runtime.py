@@ -2,7 +2,7 @@
 
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -119,9 +119,21 @@ class ManagedMcpRuntime:
         grants: ResourceAccessRepository,
         *,
         validate_output_schema: bool = False,
+        validate_output_schema_provider: Callable[[], bool] | None = None,
     ) -> None:
         self.repository, self.remote, self.grants = repository, remote, grants
-        self.validate_output_schema = validate_output_schema
+        self._validate_output_schema = validate_output_schema
+        self._validate_output_schema_provider = validate_output_schema_provider
+
+    @property
+    def validate_output_schema(self) -> bool:
+        if self._validate_output_schema_provider is not None:
+            return bool(self._validate_output_schema_provider())
+        return self._validate_output_schema
+
+    @validate_output_schema.setter
+    def validate_output_schema(self, value: bool) -> None:
+        self._validate_output_schema = value
 
     async def resolve(self, scope: AccessScope) -> tuple[ManagedMcpTool, ...]:
         if not await self.grants.is_scope_active(scope):

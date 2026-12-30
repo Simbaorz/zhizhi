@@ -145,8 +145,13 @@ export function createConversation(scopeId: string): Promise<PortalConversation>
   });
 }
 
-export function getConversation(id: string): Promise<PortalConversation> {
-  return fetchJson<PortalConversation>(`/api/conversations/${encodeURIComponent(id)}`);
+export function getConversation(
+  id: string,
+  options?: { syncTitle?: boolean },
+): Promise<PortalConversation> {
+  return fetchJson<PortalConversation>(`/api/conversations/${encodeURIComponent(id)}`, {
+    query: options?.syncTitle ? { sync_title: "true" } : undefined,
+  });
 }
 
 export function updateConversation(id: string, patch: { title?: string; archived?: boolean }): Promise<PortalConversation> {
@@ -319,6 +324,35 @@ export function answerAsk(payload: {
     payload.signal,
     payload.onEvent,
   );
+}
+
+export async function resumeChatStream(payload: {
+  session: AgentSession;
+  runId?: string;
+  afterId?: string;
+  signal: AbortSignal;
+  onEvent: (event: StreamEvent) => void;
+}): Promise<void> {
+  const headers = new Headers({
+    Accept: "text/event-stream",
+  });
+  if (payload.afterId) {
+    headers.set("Last-Event-ID", payload.afterId);
+  }
+  const response = await fetch(
+    apiUrl(`${conversationPath(payload.session)}/chat/stream/resume`, {
+      run_id: payload.runId || undefined,
+      after_id: payload.afterId || undefined,
+    }),
+    {
+      method: "GET",
+      headers,
+      signal: payload.signal,
+    },
+  );
+  if (response.status === 401) unauthorizedHandler?.();
+  if (!response.ok) throw await responseError(response, "消息流续传失败。");
+  await readSseStream(response, payload.onEvent);
 }
 
 export async function interruptConversation(session: AgentSession): Promise<boolean> {

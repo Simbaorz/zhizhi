@@ -112,7 +112,11 @@ def delegate_tool(
                     messages=tuple(ConversationContextBuilder.normalize(messages)),
                     model_request_context=resolved.model_request_context,
                     max_iterations=resolved.max_iterations,
-                    context_hard_limit_percent=DEFAULT_CONTEXT_HARD_LIMIT_PERCENT,
+                    context_hard_limit_percent=(
+                        resolved.compaction_policy.hard_limit_percent
+                        if resolved.compaction_policy is not None
+                        else DEFAULT_CONTEXT_HARD_LIMIT_PERCENT
+                    ),
                 )
             finally:
                 if resolved.model_request_context is not None:

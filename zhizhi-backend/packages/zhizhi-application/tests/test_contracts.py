@@ -52,8 +52,8 @@ def test_command_accepts_images_without_text() -> None:
 def test_command_rejects_duplicate_or_excessive_images() -> None:
     with pytest.raises(ValidationError, match="attachment_ids must be unique"):
         _command(attachment_ids=["image-1", "image-1"])
-    with pytest.raises(ValidationError, match="at most 16 attachments"):
-        _command(attachment_ids=[f"image-{index}" for index in range(17)])
+    with pytest.raises(ValidationError, match="at most 20 attachments"):
+        _command(attachment_ids=[f"image-{index}" for index in range(21)])
 
 
 def test_runtime_conversation_id_is_stable_for_conversation_and_principal() -> None:

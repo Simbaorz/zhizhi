@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import hmac
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import aclosing, asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from typing import Annotated, Literal, cast
 
 from fastapi import (
@@ -15,6 +14,7 @@ from fastapi import (
     FastAPI,
     File,
     Form,
+    Header,
     HTTPException,
     Path,
     Query,
@@ -23,7 +23,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
-from starlette.types import Scope
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from gewu_agent_runtime.domain import StoredAttachment
 from gewu_agent_runtime.persistence import IdempotencyConflictError
@@ -54,13 +54,19 @@ from zhizhi import (
     TurnFeedbackCommand,
 )
 from zhizhi_web_api.error_messages import localized_error_message, localized_message_page
+from zhizhi_web_api.run_streams import (
+    InMemoryRunEventStreamStore,
+    TurnStreamManager,
+    normalize_stream_cursor,
+)
 from zhizhi_web_api.runtime import ZhizhiApiRuntime
 from zhizhi_web_api.settings import WebApiBootstrapSettings
-from zhizhi_web_api.sse import (
-    encode_sse_event,
-    encode_stream_end,
-    encode_stream_error,
-    encode_title_updated,
+from zhizhi_web_api.streaming import (
+    PlatformHeartbeatProvider,
+    resolve_heartbeat_interval,
+    resolve_turn_stream_manager,
+    resume_stream_response,
+    stream_response,
 )
 
 
@@ -89,19 +95,34 @@ def create_app(
     catalog: SlashCatalog | None = None,
     runtime: ZhizhiApiRuntime | None = None,
     bootstrap: BootstrapSettings | None = None,
+    turn_stream_manager: TurnStreamManager | None = None,
+    heartbeat_provider: PlatformHeartbeatProvider | None = None,
 ) -> FastAPI:
     resolved_bootstrap = bootstrap or load_bootstrap_settings_as(WebApiBootstrapSettings)
     resolved_runtime = runtime
     if resolved_runtime is None and (service is None or catalog is None):
         resolved_runtime = ZhizhiApiRuntime(resolved_bootstrap)
+    fallback_stream_manager = (
+        turn_stream_manager
+        if turn_stream_manager is not None
+        else (
+            TurnStreamManager(InMemoryRunEventStreamStore())
+            if resolved_runtime is None or service is not None
+            else None
+        )
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if resolved_runtime is not None:
             await resolved_runtime.startup()
+        if fallback_stream_manager is not None:
+            fallback_stream_manager.reopen()
         try:
             yield
         finally:
+            if fallback_stream_manager is not None:
+                await fallback_stream_manager.shutdown()
             if resolved_runtime is not None:
                 await resolved_runtime.shutdown()
 
@@ -116,6 +137,8 @@ def create_app(
     app_.state.workbench_service = service
     app_.state.slash_catalog = catalog
     app_.state.runtime = resolved_runtime
+    app_.state.turn_stream_manager = fallback_stream_manager
+    app_.state.heartbeat_provider = heartbeat_provider
     attach = getattr(resolved_runtime, "attach_app_state", None)
     if callable(attach):
         attach(app_.state)
@@ -123,6 +146,7 @@ def create_app(
         HttpRequestBodyLimitMiddleware,
         body_limit_resolver=_agent_request_body_limit,
     )
+    app_.add_middleware(_WorkbenchPlatformConfigRefreshMiddleware)
     app_.add_middleware(
         UploadIngressMiddleware,
         request_selector=_is_attachment_upload,
@@ -216,113 +240,100 @@ def create_app(
         return {"status": "ready"}
 
     @app_.post("/api/agent/chat/stream")
-    async def stream_chat(command: AgentTurnCommand) -> StreamingResponse:
+    async def stream_chat(
+        command: AgentTurnCommand,
+        heartbeat_interval: Annotated[float, Depends(resolve_heartbeat_interval)],
+        stream_manager: Annotated[TurnStreamManager, Depends(resolve_turn_stream_manager)],
+    ) -> StreamingResponse:
+        stream_manager.check_subscriber_capacity()
         service_ = _service(app_)
         session = await service_.start_turn(command)
-        title_handle = service_.take_title_handle(session.run_id)
+        take_handle = getattr(service_, "take_title_handle", None)
+        title_handle = take_handle(session.run_id) if callable(take_handle) else None
+        release_handle = getattr(service_, "release_title_handle", None)
+        release_cb = release_handle if callable(release_handle) else None
+        try:
+            return await stream_response(
+                session,
+                command.request_id,
+                stream_manager=stream_manager,
+                title_handle=title_handle,
+                release_title_handle=release_cb,
+                check_run_state=_make_run_state_checker(service_, command, session.run_id),
+                heartbeat_interval_seconds=heartbeat_interval,
+            )
+        except BaseException:
+            if (
+                title_handle is not None
+                and release_cb is not None
+                and not title_handle.is_pending()
+            ):
+                release_cb(title_handle)
+            raise
 
-        async def events() -> AsyncIterator[str]:
-            title_emitted = False
-            try:
-                async with aclosing(session.stream()) as stream:
-                    async for event in stream:
-                        if title_handle is not None:
-                            title_handle.on_stream_event(event)
-                        yield encode_sse_event(
-                            event,
-                            run_id=session.run_id,
-                            request_id=command.request_id,
-                            conversation_id=session.conversation_id,
-                        )
-                        if (
-                            not title_emitted
-                            and title_handle is not None
-                            and title_handle.ready_event.is_set()
-                            and title_handle.generated_title
-                        ):
-                            title_emitted = True
-                            yield encode_title_updated(
-                                title=title_handle.generated_title,
-                                run_id=session.run_id,
-                                request_id=command.request_id,
-                                conversation_id=session.conversation_id,
-                            )
-            except Exception as exc:  # noqa: BLE001
-                yield _safe_stream_error(
-                    exc,
-                    run_id=session.run_id,
-                    request_id=command.request_id,
-                    conversation_id=session.conversation_id,
-                )
-            else:
-                if (
-                    not title_emitted
-                    and title_handle is not None
-                    and title_handle.is_pending()
-                ):
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(title_handle.ready_event.wait(), timeout=2.0)
-                if (
-                    not title_emitted
-                    and title_handle is not None
-                    and title_handle.ready_event.is_set()
-                    and title_handle.generated_title
-                ):
-                    yield encode_title_updated(
-                        title=title_handle.generated_title,
-                        run_id=session.run_id,
-                        request_id=command.request_id,
-                        conversation_id=session.conversation_id,
-                    )
-                yield encode_stream_end(
-                    run_id=session.run_id,
-                    request_id=command.request_id,
-                    conversation_id=session.conversation_id,
-                )
-            finally:
-                if title_handle is not None and not title_handle.is_pending():
-                    release = getattr(service_, "release_title_handle", None)
-                    if callable(release):
-                        release(title_handle)
+    @app_.get("/api/agent/chat/stream/resume")
+    async def resume_stream(
+        context: Annotated[AgentContext, Depends(agent_context)],
+        heartbeat_interval: Annotated[float, Depends(resolve_heartbeat_interval)],
+        stream_manager: Annotated[TurnStreamManager, Depends(resolve_turn_stream_manager)],
+        run_id: Annotated[str, Query(max_length=64)] = "",
+        after_id: Annotated[str, Query(max_length=64)] = "",
+        cursor: Annotated[str, Query(max_length=64)] = "",
+        last_event_id: Annotated[str | None, Header(alias="Last-Event-ID", max_length=64)] = None,
+    ) -> StreamingResponse:
+        if not context.conversation_scoped:
+            raise HTTPException(422, "conversation_id is required.")
+        raw_cursor = after_id.strip() or cursor.strip() or (last_event_id or "").strip()
+        try:
+            normalized_cursor = normalize_stream_cursor(raw_cursor)
+        except ValueError as exc:
+            raise HTTPException(422, "Invalid after_id, cursor, or Last-Event-ID.") from exc
+        service_ = _service(app_)
+        target = await service_.resolve_stream_target(context, run_id=run_id)
 
-        return StreamingResponse(
-            events(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        async def _check_run_state() -> str | None:
+            refreshed = await service_.resolve_stream_target(context, run_id=target.run_id)
+            return refreshed.run_state
+
+        return resume_stream_response(
+            stream_manager=stream_manager,
+            run_id=target.run_id,
+            request_id=target.request_id,
+            conversation_id=target.conversation_id,
+            after_id=normalized_cursor,
+            initial_run_state=target.run_state,
+            check_run_state=_check_run_state,
+            heartbeat_interval_seconds=heartbeat_interval,
         )
 
     @app_.post("/api/agent/chat/ask-answer")
-    async def answer_ask(command: AskAnswerCommand) -> StreamingResponse:
-        session = await _service(app_).resume_ask(command)
+    async def answer_ask(
+        command: AskAnswerCommand,
+        heartbeat_interval: Annotated[float, Depends(resolve_heartbeat_interval)],
+        stream_manager: Annotated[TurnStreamManager, Depends(resolve_turn_stream_manager)],
+    ) -> StreamingResponse:
+        stream_manager.check_subscriber_capacity()
+        service_ = _service(app_)
+        session = await service_.resume_ask(command)
 
-        async def events() -> AsyncIterator[str]:
-            try:
-                async with aclosing(session.stream()) as stream:
-                    async for event in stream:
-                        yield encode_sse_event(
-                            event,
-                            run_id=session.run_id,
-                            request_id=command.request_id,
-                            conversation_id=session.conversation_id,
-                        )
-            except Exception as exc:  # noqa: BLE001
-                yield _safe_stream_error(
-                    exc,
-                    run_id=session.run_id,
-                    request_id=command.request_id,
-                    conversation_id=session.conversation_id,
-                )
-            else:
-                yield encode_stream_end(
-                    run_id=session.run_id,
-                    request_id=command.request_id,
-                    conversation_id=session.conversation_id,
-                )
+        async def _can_reset_ask() -> bool:
+            state = await service_.state(command)
+            pending = state.pending_ask
+            return (
+                state.run_id == session.run_id
+                and state.run_state == "waiting_input"
+                and isinstance(pending, dict)
+                and str(pending.get("ask_id") or "") == command.ask_id
+            )
 
-        return StreamingResponse(
-            events(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        return await stream_response(
+            session,
+            command.request_id,
+            stream_manager=stream_manager,
+            reset_existing=True,
+            can_reset=_can_reset_ask,
+            check_run_state=_make_run_state_checker(service_, command, session.run_id),
+            heartbeat_interval_seconds=heartbeat_interval,
         )
 
     @app_.get("/api/agent/capabilities")
@@ -609,6 +620,22 @@ def _is_attachment_download(scope: Scope) -> bool:
     )
 
 
+class _WorkbenchPlatformConfigRefreshMiddleware:
+    """Refresh cached platform config before upload size checks on attachment routes."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if _is_attachment_upload(scope):
+            state = getattr(scope.get("app"), "state", None)
+            runtime = getattr(state, "runtime", None)
+            provider = getattr(runtime, "platform_config_provider", None)
+            if provider is not None:
+                await provider.get()
+        await self.app(scope, receive, send)
+
+
 def _media_max_image_bytes(scope: Scope) -> int:
     state = getattr(scope.get("app"), "state", None)
     service = getattr(state, "workbench_service", None)
@@ -617,6 +644,17 @@ def _media_max_image_bytes(scope: Scope) -> int:
         if isinstance(value, int):
             return value
     runtime = getattr(state, "runtime", None)
+    provider = getattr(runtime, "platform_config_provider", None)
+    if provider is not None:
+        cached = provider.cached()
+        value = getattr(getattr(cached, "media_workspace", None), "max_image_bytes", None)
+        if isinstance(value, int):
+            return value
+    runtime_service = getattr(runtime, "service", None)
+    if runtime_service is not None:
+        value = getattr(runtime_service, "max_image_bytes", None)
+        if isinstance(value, int):
+            return value
     media = getattr(getattr(runtime, "settings", None), "media", None)
     value = getattr(media, "max_image_bytes", None)
     return value if isinstance(value, int) else 5 * 1024 * 1024
@@ -638,28 +676,17 @@ def _application_status(kind: ApplicationErrorKind) -> int:
     }.get(kind, 422)
 
 
-def _safe_stream_error(
-    exc: Exception,
-    *,
+def _make_run_state_checker(
+    service: AgentWorkbenchService,
+    context: AgentContext,
     run_id: str,
-    request_id: str,
-    conversation_id: str,
-) -> str:
-    if isinstance(exc, SafeExecutionError):
-        code, message = exc.code, exc.message
-    else:
-        code, message = "agent_unavailable", "Agent execution is temporarily unavailable."
-    logger.error(
-        "Agent stream failed exception_type=%s run_id=%s request_id=%s conversation_id=%s",
-        type(exc).__name__,
-        run_id,
-        request_id,
-        conversation_id,
-    )
-    return encode_stream_error(
-        code=code,
-        message=localized_error_message(code, message),
-        run_id=run_id,
-        request_id=request_id,
-        conversation_id=conversation_id,
-    )
+) -> Callable[[], Awaitable[str | None]] | None:
+    resolve_target = getattr(service, "resolve_stream_target", None)
+    if not callable(resolve_target):
+        return None
+
+    async def _check() -> str | None:
+        refreshed = await resolve_target(context, run_id=run_id)
+        return str(refreshed.run_state)
+
+    return _check

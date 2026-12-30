@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from gewu_agent_runtime import (
+    AgentRun,
     AgentRuntime,
     AskAnswer,
     AttachmentRef,
@@ -15,6 +17,7 @@ from gewu_agent_runtime import (
     ConversationMessage,
     PrincipalRef,
     RuntimeConversationSnapshot,
+    RunTimingSummary,
     TurnSession,
 )
 from gewu_agent_runtime.domain import ConversationStatus, MessageKind, StoredAttachment
@@ -52,6 +55,7 @@ from zhizhi_platform.chat_media import (
     detect_image_upload_mime_type,
     image_extension_for_mime,
 )
+from zhizhi_platform.platform_config import PlatformConfigProvider
 from zhizhi_platform.turn_feedback import (
     TurnFeedbackOptions,
     TurnFeedbackRecord,
@@ -60,6 +64,62 @@ from zhizhi_platform.turn_feedback import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _iso_utc(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    return normalized.isoformat()
+
+
+class RunTimingView(BaseModel):
+    """Per-run execution timing summary returned with message history."""
+
+    model_config = ConfigDict(frozen=True)
+
+    status: str
+    duration_ms: int | None = Field(default=None, ge=0)
+    approximate: bool = False
+    started_at: str | None = None
+    finished_at: str | None = None
+    timing: RunTimingSummary | None = None
+
+
+def resolve_run_duration_ms(run: AgentRun) -> tuple[int | None, bool]:
+    """Return exact persisted duration_ms or legacy timestamp approximation."""
+
+    if run.duration_ms is not None:
+        return run.duration_ms, False
+    if run.timing_summary is not None:
+        return run.timing_summary.duration_ms, False
+    if run.started_at is not None and run.finished_at is not None:
+        start = (
+            run.started_at.replace(tzinfo=UTC)
+            if run.started_at.tzinfo is None
+            else run.started_at.astimezone(UTC)
+        )
+        end = (
+            run.finished_at.replace(tzinfo=UTC)
+            if run.finished_at.tzinfo is None
+            else run.finished_at.astimezone(UTC)
+        )
+        return max(0, round((end - start).total_seconds() * 1000)), True
+    return None, False
+
+
+def resolve_run_timing(run: AgentRun) -> RunTimingView:
+    """Project one AgentRun into a stable timing summary for workbench clients."""
+
+    duration_ms, approximate = resolve_run_duration_ms(run)
+    return RunTimingView(
+        status=run.status.value,
+        duration_ms=duration_ms,
+        approximate=approximate,
+        started_at=_iso_utc(run.started_at),
+        finished_at=_iso_utc(run.finished_at),
+        timing=run.timing_summary,
+    )
 
 
 class MessagePage(BaseModel):
@@ -76,6 +136,15 @@ class MessagePage(BaseModel):
     agent_key: str = ""
     agent_name: str = ""
     feedback_by_run: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    run_timings: dict[str, RunTimingView] = Field(default_factory=dict)
+
+
+class SubagentMessagePage(MessagePage):
+    """Subagent child conversation messages with run execution timing."""
+
+    duration_ms: int | None = Field(default=None, ge=0)
+    approximate: bool = False
+    timing: RunTimingSummary | None = None
 
 
 class ConversationStateView(BaseModel):
@@ -87,6 +156,19 @@ class ConversationStateView(BaseModel):
     run_state: str | None = None
     run_id: str | None = None
     pending_ask: dict[str, object] | None = None
+    title: str = ""
+    title_source: str = ""
+
+
+class WorkbenchStreamTarget(BaseModel):
+    """Authorized target run resolved for resuming a workbench SSE stream."""
+
+    model_config = ConfigDict(frozen=True)
+
+    conversation_id: str
+    run_id: str
+    request_id: str = ""
+    run_state: str
 
 
 class WorkbenchCapabilities(BaseModel):
@@ -114,6 +196,7 @@ class AgentWorkbenchService:
         title_coordinator: ConversationTitleCoordinator | None = None,
         max_image_bytes: int = 5 * 1024 * 1024,
         max_images_per_message: int = 4,
+        platform_config: PlatformConfigProvider | None = None,
     ) -> None:
         self._runtime = runtime
         self._store = store
@@ -123,10 +206,19 @@ class AgentWorkbenchService:
         self._title_coordinator = title_coordinator
         self._max_image_bytes = max_image_bytes
         self._max_images_per_message = max_images_per_message
+        self._platform_config = platform_config
 
     @property
     def max_image_bytes(self) -> int:
+        if self._platform_config is not None:
+            return self._platform_config.cached().media_workspace.max_image_bytes
         return self._max_image_bytes
+
+    async def _current_media_limits(self) -> tuple[int, int]:
+        if self._platform_config is not None:
+            media = (await self._platform_config.get()).media_workspace
+            return media.max_image_bytes, media.max_images_per_message
+        return self._max_image_bytes, self._max_images_per_message
 
     def take_title_handle(self, run_id: str) -> TurnTitleHandle | None:
         if self._title_coordinator is None:
@@ -153,12 +245,13 @@ class AgentWorkbenchService:
                 zhizhi_meta = existing.metadata.get("zhizhi")
                 if isinstance(zhizhi_meta, dict):
                     bound_main_agent_id = str(zhizhi_meta.get("main_agent_id") or "")
+        max_image_bytes, max_images_per_message = await self._current_media_limits()
         return WorkbenchCapabilities(
             support_vision=await self._provider.supports_vision(
                 context, main_agent_id=bound_main_agent_id
             ),
-            max_image_bytes=self._max_image_bytes,
-            max_images_per_message=self._max_images_per_message,
+            max_image_bytes=max_image_bytes,
+            max_images_per_message=max_images_per_message,
         )
 
     async def list_agents(self, context: AgentContext) -> AvailableAgentsResponse:
@@ -491,7 +584,8 @@ class AgentWorkbenchService:
                 ApplicationErrorKind.INVALID_INPUT,
                 "The effective model does not support image input.",
             )
-        if len(command.data) > self._max_image_bytes:
+        max_image_bytes, _ = await self._current_media_limits()
+        if len(command.data) > max_image_bytes:
             raise ApplicationError(
                 ApplicationErrorKind.PAYLOAD_TOO_LARGE,
                 "Image exceeds the configured maximum size.",
@@ -500,7 +594,7 @@ class AgentWorkbenchService:
             mime_type = await run_cpu_task(
                 detect_image_upload_mime_type,
                 command.data,
-                max_image_bytes=self._max_image_bytes,
+                max_image_bytes=max_image_bytes,
             )
         except ValueError as exc:
             raise ApplicationError(ApplicationErrorKind.INVALID_INPUT, str(exc)) from exc
@@ -617,10 +711,19 @@ class AgentWorkbenchService:
             str(zhizhi_meta.get("agent_name") or "") if isinstance(zhizhi_meta, dict) else ""
         )
 
+        run_ids = tuple(dict.fromkeys(msg.run_id for msg in messages if msg.run_id))
+        run_timings: dict[str, RunTimingView] = {}
+        if run_ids:
+            runs = await self._store.get_runs(run_ids)
+            run_timings = {
+                rid: resolve_run_timing(runs[rid])
+                for rid in run_ids
+                if rid in runs and runs[rid].conversation_id == conversation_id
+            }
+
         feedback_by_run: dict[str, dict[str, Any]] = {}
-        if self._feedback_store is not None and messages:
-            run_ids = list({msg.run_id for msg in messages if msg.run_id})
-            records = await self._feedback_store.list_by_runs(conversation_id, run_ids)
+        if self._feedback_store is not None and run_ids:
+            records = await self._feedback_store.list_by_runs(conversation_id, list(run_ids))
             feedback_by_run = {rid: rec.model_dump(mode="json") for rid, rec in records.items()}
 
         return MessagePage(
@@ -633,6 +736,7 @@ class AgentWorkbenchService:
             agent_key=agent_key,
             agent_name=agent_name,
             feedback_by_run=feedback_by_run,
+            run_timings=run_timings,
         )
 
     async def list_subagent_messages(
@@ -641,7 +745,7 @@ class AgentWorkbenchService:
         child_conversation_id: str,
         *,
         limit: int = 100,
-    ) -> MessagePage:
+    ) -> SubagentMessagePage:
         if not 1 <= limit <= 200:
             raise ValueError("limit must be between 1 and 200")
         await self._provider.resolve_scope(context)
@@ -665,10 +769,22 @@ class AgentWorkbenchService:
             if msg.kind not in {MessageKind.SYSTEM, MessageKind.META}
         )
         latest = await self._store.get_latest_run(child_conversation_id)
-        return MessagePage(
+        child_duration_ms: int | None = None
+        child_approximate = False
+        child_timing: RunTimingSummary | None = None
+        child_run_timings: dict[str, RunTimingView] = {}
+        if latest is not None:
+            child_duration_ms, child_approximate = resolve_run_duration_ms(latest)
+            child_timing = latest.timing_summary
+            child_run_timings[latest.run_id] = resolve_run_timing(latest)
+        return SubagentMessagePage(
             conversation_id=child_conversation_id,
             messages=visible_messages,
             run_state=latest.status.value if latest is not None else None,
+            run_timings=child_run_timings,
+            duration_ms=child_duration_ms,
+            approximate=child_approximate,
+            timing=child_timing,
         )
 
     async def feedback_options(self) -> TurnFeedbackOptions:
@@ -730,11 +846,59 @@ class AgentWorkbenchService:
                 raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "会话不存在或无权访问。")
             _require_org_match(conv, context)
         snapshot = await self._inspect(context, resolve_expired_ask=True)
+        title_state = parse_auto_title_state(conv.metadata) if conv is not None else None
         return ConversationStateView(
             conversation_id=conversation_id,
             run_state=snapshot.run.status.value if snapshot.run is not None else None,
             run_id=snapshot.run.run_id if snapshot.run is not None else None,
             pending_ask=snapshot.pending_ask,
+            title=conv.title if conv is not None else "",
+            title_source=title_state.source if title_state is not None else "",
+        )
+
+    async def resolve_stream_target(
+        self,
+        context: AgentContext,
+        *,
+        run_id: str = "",
+    ) -> WorkbenchStreamTarget:
+        await self._provider.resolve_scope(context)
+        principal = self._provider.principal_for(context.principal_id, context.principal_type)
+        conversation_id = self._conversation_id(context)
+        conv = await self._store.get_conversation(conversation_id)
+        if conv is None or conv.owner != principal:
+            raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "会话不存在或无权访问。")
+        _require_org_match(conv, context)
+        snapshot = await self._inspect(context, resolve_expired_ask=True)
+        requested_run_id = run_id.strip()
+        if requested_run_id:
+            if (
+                snapshot.run is not None
+                and snapshot.run.run_id == requested_run_id
+                and snapshot.run.parent_run_id is None
+            ):
+                run = snapshot.run
+            else:
+                stored_run = await self._store.get_run(requested_run_id)
+                if (
+                    stored_run is None
+                    or stored_run.conversation_id != conversation_id
+                    or stored_run.parent_run_id is not None
+                ):
+                    raise ApplicationError(ApplicationErrorKind.NOT_FOUND, "目标问答轮次不存在。")
+                run = stored_run
+        else:
+            if snapshot.run is None or snapshot.run.parent_run_id is not None:
+                raise ApplicationError(
+                    ApplicationErrorKind.NOT_FOUND,
+                    "当前会话暂无可续订的执行轮次。",
+                )
+            run = snapshot.run
+        return WorkbenchStreamTarget(
+            conversation_id=conversation_id,
+            run_id=run.run_id,
+            request_id=run.request_id,
+            run_state=run.status.value,
         )
 
     async def resume_ask(self, command: AskAnswerCommand) -> TurnSession:
@@ -749,11 +913,16 @@ class AgentWorkbenchService:
                 ApplicationErrorKind.CONFLICT,
                 "已归档的会话不能提交反馈。",
             )
-        snapshot = await self._inspect(command, resolve_expired_ask=False)
+        snapshot = await self._inspect(command, resolve_expired_ask=True)
         if snapshot.run is None or snapshot.pending_ask is None:
             from gewu_agent_runtime.runtime import AskNotPendingError
 
             raise AskNotPendingError("No pending ask_user request.")
+        pending_ask_id = str(snapshot.pending_ask.get("ask_id") or "")
+        if pending_ask_id != command.ask_id:
+            from gewu_agent_runtime.runtime import AskNotPendingError
+
+            raise AskNotPendingError("ask_id does not match the pending request.")
         zhizhi_meta = conv.metadata.get("zhizhi") if isinstance(conv.metadata, dict) else {}
         bound_main_agent_id = (
             str(zhizhi_meta.get("main_agent_id") or "") if isinstance(zhizhi_meta, dict) else ""
@@ -870,7 +1039,8 @@ class AgentWorkbenchService:
     ) -> tuple[AttachmentRef, ...]:
         if not command.attachment_ids:
             return ()
-        if len(command.attachment_ids) > self._max_images_per_message:
+        _, max_images_per_message = await self._current_media_limits()
+        if len(command.attachment_ids) > max_images_per_message:
             raise ApplicationError(
                 ApplicationErrorKind.INVALID_INPUT,
                 "Too many images in one message.",

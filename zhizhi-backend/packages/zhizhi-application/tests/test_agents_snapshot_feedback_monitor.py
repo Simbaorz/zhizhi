@@ -24,7 +24,10 @@ from zhizhi_platform.agents.snapshot import AgentSnapshotStore
 from zhizhi_platform.iam.adapters.mysql.models import OrganizationUnitModel, TenantModel
 from zhizhi_platform.iam.models import AdminScopeRef, AdminScopeType, AdminSessionUser, AdminUser
 from zhizhi_platform.llm.adapters.mysql.models import LLMConfigModel
-from zhizhi_platform.platform_config import PlatformConfigRepository, PlatformConfigUpdate
+from zhizhi_platform.platform_config import (
+    PlatformConfigRepository,
+    PlatformConfigSectionUpdate,
+)
 from zhizhi_platform.prompt_management.presets import (
     DEFAULT_ASSISTANT_PROMPT_ID,
     seed_prompt_presets,
@@ -252,18 +255,41 @@ async def test_global_config_feedback_and_runtime_monitor(
 
     cfg_repo = PlatformConfigRepository(sessions)
     initial = await cfg_repo.load()
-    assert initial.version == 0
-    saved = await cfg_repo.save(
-        PlatformConfigUpdate(
-            mcp_scan_interval_seconds=30,
-            mcp_max_concurrency=8,
-            agent_snapshot_refresh_interval_seconds=180,
+    assert initial.versions["sync_scheduler"] == 0
+    assert initial.versions["conversation_runtime"] == 0
+    saved_sync = await cfg_repo.save_section(
+        "sync_scheduler",
+        PlatformConfigSectionUpdate(
+            config={
+                "mcp_scan_interval_seconds": 30,
+                "mcp_max_concurrency": 8,
+                "mcp_validate_output_schema": True,
+                "scene_git_dispatch_interval_seconds": 45,
+                "scene_git_command_timeout_seconds": 180,
+            },
             version=0,
         ),
         "admin-1",
     )
-    assert saved.version == 1
-    assert saved.agent_snapshot_refresh_interval_seconds == 180
+    assert saved_sync.version == 1
+    assert saved_sync.config["mcp_scan_interval_seconds"] == 30
+    assert saved_sync.config["mcp_max_concurrency"] == 8
+
+    saved_runtime = await cfg_repo.save_section(
+        "conversation_runtime",
+        PlatformConfigSectionUpdate(
+            config={
+                **initial.conversation_runtime.model_dump(mode="json"),
+                "snapshot_refresh_interval_seconds": 180,
+                "sse_heartbeat_interval_seconds": 25,
+            },
+            version=0,
+        ),
+        "admin-1",
+    )
+    assert saved_runtime.version == 1
+    assert saved_runtime.config["snapshot_refresh_interval_seconds"] == 180
+    assert saved_runtime.config["sse_heartbeat_interval_seconds"] == 25
 
     fb_repo = MysqlTurnFeedbackRepository(sessions)
     options = await fb_repo.list_options()

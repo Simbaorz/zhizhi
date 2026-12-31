@@ -402,3 +402,51 @@ async def test_conversations_time_range_filter_and_pagination(tmp_path):
             )
             assert bad_order.status_code == 400
     await http.aclose()
+
+
+async def test_conversations_optional_scope_id_isolation(gateway):
+    client, _, _ = gateway
+    admin_headers = await login(client)
+    created = (
+        await client.post(
+            "/api/admin/accounts",
+            headers=admin_headers,
+            json={
+                "username": "multi",
+                "display_name": "Multi Scope",
+                "encrypted_password": "test-password-123",
+                "scopes": [
+                    {"tenant_id": "t1", "organization_unit_id": ""},
+                    {"tenant_id": "t1", "organization_unit_id": "team"},
+                ],
+            },
+        )
+    ).json()
+    scope_root = created["scopes"][0]["id"]
+    scope_team = created["scopes"][1]["id"]
+    user_headers = await login(client, "multi", False)
+
+    conv_root = (
+        await client.post("/api/conversations", headers=user_headers, json={"scope_id": scope_root})
+    ).json()
+    conv_team = (
+        await client.post("/api/conversations", headers=user_headers, json={"scope_id": scope_team})
+    ).json()
+
+    # Without scope_id: returns all scopes for this account
+    all_page = (await client.get("/api/conversations")).json()
+    assert all_page["total"] == 2
+    assert {item["id"] for item in all_page["items"]} == {conv_root["id"], conv_team["id"]}
+
+    # With scope_id: strictly isolates to that scope
+    root_page = (await client.get("/api/conversations", params={"scope_id": scope_root})).json()
+    assert root_page["total"] == 1
+    assert [item["id"] for item in root_page["items"]] == [conv_root["id"]]
+
+    team_page = (await client.get("/api/conversations", params={"scope_id": scope_team})).json()
+    assert team_page["total"] == 1
+    assert [item["id"] for item in team_page["items"]] == [conv_team["id"]]
+
+    # Unauthorized or unknown scope_id is rejected
+    forbidden = await client.get("/api/conversations", params={"scope_id": "unknown-scope"})
+    assert forbidden.status_code == 403

@@ -700,10 +700,14 @@ def create_app(
         offset: int = Query(0, ge=0),
         limit: int = Query(20, ge=1, le=100),
         archived: bool = False,
+        scope_id: str | None = Query(default=None),
         start_time: str | None = Query(default=None),
         end_time: str | None = Query(default=None),
     ) -> Any:
         account = await current(request)
+        cleaned_scope_id = scope_id.strip() if scope_id is not None else ""
+        if cleaned_scope_id:
+            await bound_scope(account, cleaned_scope_id)
         start_ts = _parse_iso_timestamp(start_time)
         end_ts = _parse_iso_timestamp(end_time)
         if start_ts is not None and end_ts is not None and start_ts > end_ts:
@@ -712,6 +716,8 @@ def create_app(
             Conversation.account_id == account.id,
             Conversation.archived == archived,
         ]
+        if cleaned_scope_id:
+            conditions.append(Conversation.scope_id == cleaned_scope_id)
         if start_ts is not None:
             conditions.append(Conversation.updated_at >= start_ts)
         if end_ts is not None:

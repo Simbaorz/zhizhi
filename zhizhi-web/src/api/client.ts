@@ -145,6 +145,7 @@ export async function listConversations(options?: {
   offset?: number;
   limit?: number;
   archived?: boolean;
+  scopeId?: string;
   startTime?: string;
   endTime?: string;
 }): Promise<PortalConversationPage> {
@@ -157,6 +158,7 @@ export async function listConversations(options?: {
         limit,
         offset,
         archived: options?.archived ? "true" : undefined,
+        scope_id: options?.scopeId || undefined,
         start_time: options?.startTime,
         end_time: options?.endTime,
       },

@@ -189,18 +189,28 @@ async function handleSubmitFeedback(
 
 async function loadWorkspace(): Promise<void> {
   scopes.value = await listScopes();
-  selectedScopeId.value = scopes.value[0]?.id ?? "";
   conversationView.value = "recent";
   timePreset.value = "3d";
   customDateRange.value = null;
   conversationPage.value = 1;
-  await refreshConversations();
+  let restoredLast: PortalConversation | null = null;
   const lastId = window.localStorage.getItem("zhizhi-web-last-conversation");
   if (lastId) {
     try {
-      const last = conversations.value.find((item) => item.id === lastId) ?? await getConversation(lastId);
-      if (!last.archived) await openConversation(last);
-    } catch { window.localStorage.removeItem("zhizhi-web-last-conversation"); }
+      const candidate = await getConversation(lastId);
+      if (!candidate.archived && scopes.value.some((item) => item.id === candidate.scope_id)) {
+        restoredLast = candidate;
+      } else {
+        window.localStorage.removeItem("zhizhi-web-last-conversation");
+      }
+    } catch {
+      window.localStorage.removeItem("zhizhi-web-last-conversation");
+    }
+  }
+  selectedScopeId.value = restoredLast?.scope_id ?? scopes.value[0]?.id ?? "";
+  await refreshConversations();
+  if (restoredLast) {
+    await openConversation(restoredLast);
   }
 }
 
@@ -235,6 +245,7 @@ function clearWorkspace(): void {
   conversationPage.value = 1;
   totalConversations.value = 0;
   scopes.value = [];
+  selectedScopeId.value = "";
   conversations.value = [];
   loadingConversations.value = false;
   selectedConversation.value = null;
@@ -286,6 +297,13 @@ async function submitPasswordChange(): Promise<void> {
 
 async function refreshConversations(targetPage = conversationPage.value): Promise<void> {
   const request = ++conversationListRequest;
+  if (!selectedScopeId.value) {
+    conversationPage.value = 1;
+    conversations.value = [];
+    totalConversations.value = 0;
+    loadingConversations.value = false;
+    return;
+  }
   const archived = conversationView.value === "archived";
   const pageNumber = Math.max(1, targetPage);
   const offset = (pageNumber - 1) * CONVERSATION_PAGE_SIZE;
@@ -296,6 +314,7 @@ async function refreshConversations(targetPage = conversationPage.value): Promis
       offset,
       limit: CONVERSATION_PAGE_SIZE,
       archived,
+      scopeId: selectedScopeId.value,
       startTime,
       endTime,
     });
@@ -317,6 +336,20 @@ async function refreshConversations(targetPage = conversationPage.value): Promis
 }
 
 async function switchConversationView(): Promise<void> {
+  conversationPage.value = 1;
+  conversations.value = [];
+  totalConversations.value = 0;
+  await refreshConversations(1);
+}
+
+async function handleScopeChange(nextScopeId: string): Promise<void> {
+  if (conversationRunning.value || loading.value) return;
+  selectedScopeId.value = nextScopeId;
+  if (selectedConversation.value && selectedConversation.value.scope_id !== nextScopeId) {
+    selectedConversation.value = null;
+    window.localStorage.removeItem("zhizhi-web-last-conversation");
+    chat.reset();
+  }
   conversationPage.value = 1;
   conversations.value = [];
   totalConversations.value = 0;
@@ -544,7 +577,7 @@ function scrollToBottom(): void {
           </div>
         </header>
         <div class="portal-create">
-          <el-select v-if="scopes.length > 1" v-model="selectedScopeId" placeholder="选择租户与组织范围" :disabled="conversationRunning" aria-label="租户与组织范围">
+          <el-select v-if="scopes.length > 1" :model-value="selectedScopeId" placeholder="选择租户与组织范围" :disabled="conversationRunning || loading" aria-label="租户与组织范围" @change="handleScopeChange">
             <el-option v-for="scope in scopes" :key="scope.id" :value="scope.id"
               :label="`${scope.tenant_name} · ${scope.organization_path.join(' / ') || '租户范围'}`" />
           </el-select>

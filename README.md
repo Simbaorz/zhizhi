@@ -1,156 +1,160 @@
-# Zhizhi (致知)
+<p align="center">
+  <img src="assets/readme/01-hero-gewu-zhizhi.jpg" alt="Zhizhi — A Server-Side Agent Harness for Enterprise B/S Systems" width="100%" />
+</p>
 
-[简体中文](README.zh-CN.md)
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/Simbaorz/gewu">Gewu Runtime Kernel</a> · <a href="LICENSE">MIT License</a>
+</p>
 
-> Turn enterprise knowledge into governed Agent capabilities without replacing the systems that already run the business.
+---
 
-## Every enterprise already knows a great deal
+## 1. Origin: *Gewu Zhizhi* — Five-Hundred-Year-Old Philosophy Meets Modern Agents
 
-Policies live in documents. Operating experience lives in wikis. Procedures live in the heads of experienced employees. Definitions live in data dictionaries, while the facts needed to answer today's question live in business systems.
+Five centuries ago, the philosopher Wang Yangming articulated ***Ge Wu Zhi Zhi*** (格物致知) and ***Unity of Knowledge and Action*** (知行合一): true knowledge is never passive memorization locked inside a library; it comes from stepping into real affairs, verifying structure and facts, and turning understanding directly into disciplined action.
 
-The usual answer is to place all of this behind a search box. Documents are split into chunks, retrieved by similarity, and handed to a model. That can be useful, but it also creates a fragile chain: structure is lost during chunking, retrieval can miss the decisive rule, and another layer of intent detection, query rewriting, and clarification is often added to compensate.
+Enterprise AI is at that exact inflection point today.
 
-Zhizhi starts from a different premise: a reliable enterprise answer needs more than retrieval. It needs the right knowledge structure, execution context, and permissions to be assembled for this user, in this organization, for this conversation.
+The default playbook for years has been to place a search box in front of company documents—chop policies and wikis into chunks, embed them, retrieve similar paragraphs, and ask an LLM to summarize. That helps, until structure breaks during chunking, a decisive rule is missed by similarity search, or the model has no idea *who* is asking, *which branch* they belong to, or *which live database* holds today's truth.
 
-## From a question to a governed answer
+That is why **Zhizhi (致知)** and **[Gewu (格物)](https://github.com/Simbaorz/gewu)** exist as a deliberate pair:
 
-When an employee asks a question, the enterprise host first authenticates the caller and supplies a trusted tenant, organization, and principal context. Zhizhi then:
+- **Gewu (格物)** is the standalone, business-neutral **Agent Runtime kernel**—responsible for investigating and executing: reading structured workspaces, invoking tools, compacting context, clarifying ambiguity via `ask_user`, and running reliable multi-turn agent loops.
+- **Zhizhi (致知)** is the **server-side enterprise governance & orchestration layer**—responsible for knowing boundaries: assembling tenant isolation, organization trees, permissions, models, knowledge, and MCP guardrails for every single conversation so the agent *knows what it should know, and acts only within what it is allowed to touch*.
 
-1. validates the tenant and the active path through an arbitrary-depth organization tree;
-2. resolves the nearest authorized model;
-3. mounts tenant and organization knowledge as a read-only workspace;
-4. exposes the Scenes and Skills visible to the current scope;
-5. creates an explicit, server-safe ToolSet;
-6. asks [Gewu](https://github.com/Simbaorz/gewu) to run the Agent turn with persistent conversation, context, memory, and compaction support;
-7. streams the answer back to the enterprise application, including clarification and interruption flows.
+---
 
-The result is not another isolated chatbot. It is an Agent capability that can sit behind an enterprise's existing portal, application, or workflow.
+## 2. Personal PC Agents Are Powerful — Why Can't They Plug Into Enterprise B/S Systems?
 
-## Knowledge keeps its shape
+Today's local/desktop Agent Harnesses—open-source and closed-source alike—are extraordinary personal assistants for coding and office work. Running right on your laptop, they use a Harness and Tools to reach everything on a personal machine: local filesystems, terminal shells, personal browsers, and local processes.
 
-Zhizhi does not begin by turning every document into anonymous vector fragments. Knowledge can remain in files and directories, be reviewed in Git, and be packaged with explicit meaning:
+**Yet real companies don't run on personal laptops.**
 
-- **Scenes** organize the context for a recognizable business situation.
-- **Skills** describe reusable procedures and ways of working.
-- **Workspace files** preserve policies, dictionaries, explanations, and supporting material in their authored structure.
-The Agent can discover and read the mounted knowledge with file tools, invoke a Skill, and request clarification with `ask_user`. Retrieval can still be added where it helps; it is not the only organizing principle.
+Since the dawn of the web, the operational backbone of almost every business has been **B/S (Browser/Server) systems**—OA, CRM, ERP, billing platforms, ticketing consoles, and internal portals. They live on servers, governed by corporate identity providers, strict multi-tenant isolation, recursive organizational hierarchies, and sensitive credentials that must never leave the backend.
 
-## Governance follows the enterprise
+Trying to bolt a personal PC Agent Harness onto server-side B/S applications hits three walls immediately:
 
-A tenant is the isolation boundary. Inside a tenant, organization units form a recursive tree rather than a fixed hierarchy such as region, province, city, or department.
+1. **Wrong runtime boundary**: Core systems and data live behind server-side APIs and databases, unreachable and ungovernable from an employee's laptop.
+2. **No enterprise permission model**: Single-user desktop harnesses have no concept of tenants, arbitrary-depth org trees, or delegating models, data sources, and tools down a company hierarchy.
+3. **Unacceptable server risk & fragility**: You cannot hand an arbitrary local shell to web users, store database passwords on clients, or lose an in-flight turn every time a browser tab refreshes.
 
-Administrators separate two decisions:
+<p align="center">
+  <img src="assets/readme/02-pc-vs-server-harness.jpg" alt="From Personal PC Agent Harness to Server-Side B/S Agent Harness" width="100%" />
+</p>
 
-- an **entitlement** says which resource a tenant or organization unit may use or delegate;
-- a **binding** says which authorized resource is selected at that scope.
+---
 
-Model resolution starts at the active organization unit and walks toward the tenant. The nearest valid binding wins. Knowledge is mounted from the tenant and the complete active organization path, so the same runtime can serve different organizations without flattening their boundaries.
+## 3. Small, Focused, Server-Side: Zhizhi's Deliberate Ambition
 
-## Architecture
+**Zhizhi is not another personal PC Agent Harness, nor does it try to replace your company's identity system, employee directory, or mature product UI.**
 
-```text
-Enterprise application
-  ├─ authenticates the user
-  ├─ owns business authorization and product UI
-  └─ sends trusted tenant / organization / principal context
-                         │
-                         ▼
-                  Zhizhi Web API
-                         │
-             scope and capability resolution
-       ┌─────────────────┴─────────────────┐
-       ▼                                   ▼
-   model binding                    knowledge workspace
-                                           │
-                                    Scenes and Skills
-       └─────────────────┬─────────────────┘
-                         ▼
-                  Gewu Agent Runtime
-                         │
-       conversation · context · memory · compaction · tools
-```
+Zhizhi is built to be **small and sharp**: a **server-side Agent Harness** designed so **small and medium enterprises** can bring governed, production-ready Agent capabilities into their existing B/S business systems—quickly and without tearing down what already works.
 
-Zhizhi is the governed enterprise application layer. Gewu remains a separate, business-neutral Agent Runtime dependency.
+Your existing B/S application continues to authenticate users and own the user experience. It simply forwards trusted caller context (`tenant_code`, `active_organization_unit_id`, `principal_id`) to Zhizhi Web API. Zhizhi resolves permissions and knowledge on the server, orchestrates Gewu to execute safely, and streams results cleanly back.
 
-## Repository guide
+<p align="center">
+  <img src="assets/readme/03-server-harness-architecture.jpg" alt="Zhizhi x Gewu Server-Side Agent Harness Architecture" width="100%" />
+</p>
 
-| Project | Role | Documentation |
-| --- | --- | --- |
-| `zhizhi-backend` | Tenant and organization governance, Admin API, Agent Web API, persistence, resource resolution, and background jobs | [README](zhizhi-backend/README.md) · [中文](zhizhi-backend/README.zh-CN.md) |
-| `zhizhi-admin-web` | Management console for organizations, models, Git knowledge, Scenes, Skills, entitlements, and bindings | [README](zhizhi-admin-web/README.md) · [中文](zhizhi-admin-web/README.zh-CN.md) |
-| `zhizhi-web` | Lightweight API workbench that demonstrates how an existing enterprise UI can integrate the Agent service | [README](zhizhi-web/README.md) · [中文](zhizhi-web/README.zh-CN.md) |
+Under the hood, Zhizhi ships the real server-side engineering details enterprises actually need in production:
 
-The three projects share one Git history but remain independently buildable and deployable.
+- **Knowledge keeps its native shape**: Policies, data dictionaries, and runbooks stay in human-readable files and directories reviewed in **Git**, organized as **Scenes**, reusable **Skills**, and **read-only Workspaces**. Agents explore them directly via `list`, `read`, `glob`, `grep`, `skill`, and request clarification with `ask_user`.
+- **Managed Multi-Agent Orchestration & Layered Prompts**: Configure main agents and delegated subagents (`delegate_agent`) with traceable child execution, dynamic/static layered system prompts, and encrypted global variable injection.
+- **Hot-Reloadable 5-Section Operations Config**: Tune LLM timeouts, context compaction, micro-compaction, concurrency, and stream policies live from the Admin console—zero process restarts.
+- **Decoupled Resumable SSE & Per-Run Telemetry**: Turns execute decoupled from HTTP connections and write to a Redis event log so browsers resume cleanly via `last_event_id` after network blips or refreshes, paired with exact per-run timing (`duration_ms` / `timing_summary`) and lightweight inline answer feedback.
 
-## Technical shape
+---
 
-- Python 3.12+, FastAPI, Pydantic V2, SQLAlchemy, Redis, Celery, and `uv` on the backend.
-- Vue 3, TypeScript, Vite, Element Plus, Pinia, and pnpm for the management console.
-- Vue 3, TypeScript, Vite, and Server-Sent Events for the integration workbench.
-- Filesystem-backed managed workspaces, optional object storage for chat media, and Git-backed Scene synchronization.
-- A read-only Runtime ToolSet: `list`, `read`, `glob`, `grep`, `skill`, and `ask_user`.
+## 4. Fine-Grained Permission Governance Built for Real Organizations
 
-## Deliberate boundaries
+Enterprises rarely hesitate on AI because models aren't smart enough—they hesitate because **they cannot control who sees and runs what**.
 
-Zhizhi does not try to replace an enterprise identity provider, employee directory, business authorization service, or mature product UI. The included Web project is a workbench, not a complete chat product.
+In Zhizhi, governance mirrors real corporate structure: **tenants are strict isolation boundaries**, and inside each tenant sits an **arbitrary-depth recursive organization tree** (never hardcoding fixed region/province/department levels).
 
-The first open-source release also keeps Runtime workspaces read-only and does not expose shell execution or unrestricted file mutation. It does not yet provide subagents. These constraints trade terminal-agent breadth for a smaller and more controllable server-side security surface.
+Administrators cleanly separate two decisions:
+- **Entitlements**: which resources a tenant or organization node is allowed to use or delegate;
+- **Bindings**: which authorized resource is selected as active at that scope.
 
-## Start exploring
+<p align="center">
+  <img src="assets/readme/04-governance-org-tree.jpg" alt="Multi-Tenant Isolation and Arbitrary-Depth Organization Governance" width="100%" />
+</p>
 
-Requirements:
+Two opposite flows keep administration and execution effortlessly clear:
 
-- Python 3.12 and `uv`
-- Node.js 22 with Corepack
-- Redis for the backend processes
+- **Downward Sharing (Admin Governance)**: A unified model governs **9 resource types**—5 global resources (`model`, `data_source`, `git`, `mcp_tool`, `system_prompt`) and 4 scoped assets (`agent`, `scene`, `skill`, `files`). Every type except exact-node file workspaces supports an explicit **`include_descendants`** toggle to decide whether a grant applies strictly to that node or cascades to subordinate units.
+- **Upward Inheritance (Runtime Resolution)**: Every conversation binds to its originating organization node. When a team member asks a question, model and data-source bindings walk upward to the **nearest active ancestor binding**, while read-only knowledge workspaces compose `Tenant + Ancestor Units + Active Unit`—subordinate teams automatically inherit company policies, while upper nodes never leak or peek into private branch files.
 
-The repository root is the deployment `PROJECT_HOME`. Shared backend configuration lives in
-`conf/`, while `scripts/` contains cross-project development orchestration. After preparing the
-backend bootstrap environment and local YAML files (`web.yml`, `admin.yml`, `worker.yml`,
-and `data-mcp.yml`) as described in the
-[Backend guide](zhizhi-backend/README.md), then start the complete local stack from the repository
-root:
+---
+
+## 5. Secure Hands via MCP: Extending Capabilities Without Expanding Risk
+
+A chatbot that can only read static docs quickly hits a ceiling. High-value enterprise answers combine **documented rules** with **live business truth**—checking an order, querying an internal CRM, or verifying a database record.
+
+Zhizhi uses **MCP (Model Context Protocol)** to connect server-side agents to external systems, hardened with enterprise zero-trust guardrails:
+
+<p align="center">
+  <img src="assets/readme/05-mcp-security-bridge.jpg" alt="MCP Argument Projection, Trusted Injection, and Read-Only Data MCP" width="100%" />
+</p>
+
+1. **Argument Projection & Server-Side Trusted Injection**: Before an MCP tool schema is shown to an LLM, sensitive parameters (`tenant_id`, `user_id`, secrets, omitted paths) are stripped out. The model only supplies business-intent arguments; Zhizhi injects trusted identity and encrypted variables on the server and rejects any spoofed fields—**the model cannot see, alter, or forge privileged parameters**, even under prompt injection.
+2. **Standalone `zhizhi-data-mcp` for Read-Only Business Queries**: For live SQL verification against MySQL and PostgreSQL, Zhizhi includes an independently deployable Streamable HTTP MCP server. Each query receives a fresh 60-second HMAC-signed grant verified before touching isolated read-only database pools; credentials stay encrypted on the server at all times.
+3. **Deliberately Small Attack Surface**: Read-only runtime workspaces, explicit tool allowlists, no arbitrary shell execution or unrestricted file writes, MCP response-size budgets, and audit trails.
+
+---
+
+## 6. Repository Map
+
+Zhizhi is a single Git monorepo containing four independently buildable and deployable projects, with a strict one-way dependency on the business-neutral [Gewu](https://github.com/Simbaorz/gewu) kernel:
+
+| Project | Role | Stack | Guide |
+| --- | --- | --- | --- |
+| `zhizhi-backend` | Governance, Admin API, Web API, Celery Worker, standalone Data MCP, and optional test Portal | Python 3.12+ · FastAPI · Pydantic V2 · SQLAlchemy · Redis · `uv` | [README](zhizhi-backend/README.md) · [中文](zhizhi-backend/README.zh-CN.md) |
+| `zhizhi-admin-web` | Platform & tenant console (org tree, 9-resource grants, agent orchestration, 5-section hot config, runtime monitor) | Vue 3 · TypeScript · Element Plus · Pinia · Vite · pnpm | [README](zhizhi-admin-web/README.md) · [中文](zhizhi-admin-web/README.zh-CN.md) |
+| `zhizhi-web` | Lightweight B/S integration reference client (resumable SSE, time-range conversation filter & pagination, inline feedback, per-run timing) | Vue 3 · TypeScript · Element Plus · Vite · SSE | [README](zhizhi-web/README.md) · [中文](zhizhi-web/README.zh-CN.md) |
+| `zhizhi-portal-admin-web` | Optional standalone test Portal account & scope management UI | Vue 3 · TypeScript · Element Plus · Vite | [README](zhizhi-portal-admin-web/README.md) |
+
+---
+
+## 7. Quick Start (Local Full Stack)
+
+### Prerequisites
+- Python 3.12+ and `uv`
+- Node.js 22+ with Corepack (`pnpm`)
+- Docker (for local MySQL & Redis containers)
+
+### Run Locally in 3 Steps
+
+1. **Prepare environment & local YAML config** (repository root is `PROJECT_HOME`; see [Backend Guide](zhizhi-backend/README.md) for full options):
 
 ```bash
 cp .env.example .env
 ```
 
-Set strong, distinct secrets in the YAML files and place a private one-time
-`ADMIN_BOOTSTRAP_TOKEN` in `.env`. After the stack starts, open Admin Web at
-`http://127.0.0.1:5173`; a fresh deployment is routed to the one-time setup page, which creates
-the first super administrator. Remove the bootstrap token from `.env` after setup and restart the
-Admin API.
+Create `conf/web.yml`, `conf/admin.yml`, `conf/worker.yml`, and `conf/data-mcp.yml` from their `conf/*.example.yml` templates with strong secrets and a shared `DATA_MCP_SIGNING_KEY`, and set a one-time `ADMIN_BOOTSTRAP_TOKEN` in `.env`.
+
+2. **Launch the complete local stack**:
 
 ```bash
 ./scripts/start-local.sh
 ```
 
-This starts both APIs, the Worker, Data MCP, Admin Web, the test Portal, Portal Admin,
-and the Web test client. Portal Admin is available at `http://127.0.0.1:5175` and uses
-the existing Super Admin login; it manages test users and their authorized scopes.
-The script starts configured local MySQL/Redis Docker containers, installs dependencies,
-and creates `conf/portal.yml` from its example when missing. It checks ports before launching,
-waits for backend readiness before starting the pages, and wires their API proxies automatically.
-Use Ctrl+C to stop the application processes; Docker containers and their data are retained.
-The browser entries are Admin Web on `5173`, Web on `5174`, and Portal Admin on `5175`;
-backend ports are Web API `8000`, Admin API `8001`, Data MCP `8002`, and Portal `8003`.
-For local Runtime development, the script installs the adjacent
-`../gewu/packages/agent-runtime` checkout in editable mode after synchronizing dependencies.
-Set `GEWU_RUNTIME_SOURCE` to an absolute path if the checkout is elsewhere. Without that
-checkout, it uses the Git revision pinned by the backend; deployment dependencies remain pinned.
-Configure Data MCP's shared signing key and storage encryption key as described in the
-[Data MCP guide](zhizhi-backend/apps/zhizhi-data-mcp/README.md).
+The launcher brings up local MySQL/Redis Docker containers, syncs backend/frontend dependencies (auto-installing an adjacent `../gewu/packages/agent-runtime` checkout in editable mode when present), verifies ports, and starts all services (`Ctrl+C` stops all app processes cleanly):
 
-The [optional test Portal](zhizhi-backend/apps/zhizhi-portal-api/README.md) supplies browser
-authentication and a conversation directory for local testing. Production enterprise hosts
-continue to construct trusted context and call the Agent API independently of Portal.
+| Service | Local URL | Purpose |
+| --- | --- | --- |
+| **Admin Web** | `http://127.0.0.1:5173` | Platform & tenant console (routes to one-time Super Admin setup on a fresh DB) |
+| **Zhizhi Web** | `http://127.0.0.1:5174` | B/S integration reference & chat workbench |
+| **Portal Admin** | `http://127.0.0.1:5175` | Local test user & scope assignment (Super Admin login) |
+| **Web API / Admin API** | `8000` / `8001` | Agent integration API & management API |
+| **Data MCP / Portal API** | `8002` / `8003` | Standalone read-only SQL MCP server & optional local test host |
 
-Start with the [Backend guide](zhizhi-backend/README.md), then choose the interface you need:
+3. **Initialize & explore**:
+   - Open `http://127.0.0.1:5173` to create the first Super Admin (then remove `ADMIN_BOOTSTRAP_TOKEN` from `.env` and restart Admin API).
+   - Configure models, tenants, org units, Git knowledge scenes, or MCP tools in Admin Web.
+   - Assign a test account and org scope in `http://127.0.0.1:5175`, then open `http://127.0.0.1:5174` to experience the governed server-side Agent workflow end-to-end.
 
-- use [Admin Web](zhizhi-admin-web/README.md) to configure tenants, organizations, models, knowledge, and resources;
-- use [Zhizhi Web](zhizhi-web/README.md) to observe the integration contract and streaming conversation lifecycle.
+> **Production integration note**: Your existing B/S host application calls `zhizhi-web-api` (`8000`) directly with trusted tenant, organization, and principal context—the optional test Portal is only for local evaluation.
 
-This repository is an early open-source baseline. APIs and schemas may evolve without legacy compatibility until the project declares a stable release line.
+---
 
 ## License
 
